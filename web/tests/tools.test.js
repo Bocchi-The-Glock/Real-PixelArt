@@ -1,7 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { deflateSync } from 'node:zlib';
-import { crc32, decodePng, encodePng, decodeImage, floatImage, byteImage, zipFiles, unzipStored } from '../core/tools.js';
+import { crc32, decodePng, encodePng, decodeImage, floatImage, byteImage, zipFiles, unzipStored, gifLoop } from '../core/tools.js';
+import { configuration } from '../core/config.js';
+import { encodeGif } from '../core/gif-encode.js';
+import { animatedGifBase64 } from './gif-fixture.js';
 
 const signature = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
 function chunk(name, data = Buffer.alloc(0)) {
@@ -212,4 +215,61 @@ test('transparent WebP copies native BGRA without low-alpha color conversion', a
   } finally {
     if (original === undefined) delete globalThis.ImageDecoder; else globalThis.ImageDecoder = original;
   }
+});
+
+// --- Multi-frame containers -------------------------------------------------
+
+test('a multi-frame GIF asks for a frame instead of picking one silently', async () => {
+  await assert.rejects(decodeImage(Buffer.from(animatedGifBase64, 'base64')), error => {
+    assert.equal(error.code, 'multi_frame');
+    assert.equal(error.frames, 3);
+    assert.equal(error.format, 'GIF');
+    return true;
+  });
+});
+
+test('an explicit frame index is range-checked against the frame count', async () => {
+  const gif = Buffer.from(animatedGifBase64, 'base64');
+  await assert.rejects(decodeImage(gif, 3), /outside this image/);
+  await assert.rejects(decodeImage(gif, -1), /outside this image/);
+});
+
+test('selecting a frame needs the browser decoder the desktop builds have', async () => {
+  // A bare Node runtime has neither ImageDecoder nor createImageBitmap; Chromium
+  // (Electron and WebView2) is where frame selection actually runs.
+  await assert.rejects(decodeImage(Buffer.from(animatedGifBase64, 'base64'), 1), error => error.code === 'gif_decoder_unavailable');
+});
+
+test('the loop count is found behind an unrelated extension block', () => {
+  // Real GIFs from social platforms carry an XMP/comment block (0x21 0xfe)
+  // before NETSCAPE2.0. Skipping one extra byte there desynchronised the walk,
+  // so the loop count read as null and exported animations played once.
+  const header = Buffer.from([0x47, 0x49, 0x46, 0x38, 0x39, 0x61,
+    0x01, 0x00, 0x01, 0x00,    // 1x1
+    0x80, 0x00, 0x00,          // global colour table, 2 entries
+    0x00, 0x00, 0x00, 0xff, 0xff, 0xff]);
+  const comment = Buffer.concat([Buffer.from([0x21, 0xfe, 0x04]), Buffer.from('meta'),
+    Buffer.from([0x00])]);
+  const tail = Buffer.from(encodeGif({ width: 1, height: 1,
+    frames: [{ width: 1, height: 1, data: new Uint8Array([1]) }], palette: [[255, 255, 255]] }).subarray(19));
+  const loopBlock = count => Buffer.concat([Buffer.from([0x21, 0xff, 0x0b]),
+    Buffer.from('NETSCAPE2.0'), Buffer.from([0x03, 0x01, count & 0xff, count >> 8, 0x00])]);
+  for (const count of [0, 3, 65535]) {
+    assert.equal(gifLoop(Buffer.concat([header, comment, loopBlock(count), tail])), count);
+    // And without the comment block, the direct path still works.
+    assert.equal(gifLoop(Buffer.concat([header, loopBlock(count), tail])), count);
+  }
+  // No NETSCAPE block at all reads as "not looped".
+  assert.equal(gifLoop(Buffer.concat([header, comment, tail])), null);
+  // A plain sequence of comment sub-blocks must not confuse the walk either.
+  const multi = Buffer.concat([header, Buffer.from([0x21, 0xfe, 0x02, 0x41, 0x42, 0x01, 0x43, 0x00]),
+    loopBlock(7), tail]);
+  assert.equal(gifLoop(multi), 7);
+});
+
+test('the frame option is validated and defaults to null', () => {
+  assert.equal(configuration({}).frame, null);
+  assert.equal(configuration({ frame: 2 }).frame, 2);
+  assert.throws(() => configuration({ frame: -1 }), /non-negative integer/);
+  assert.throws(() => configuration({ frame: 1.5 }), /non-negative integer/);
 });

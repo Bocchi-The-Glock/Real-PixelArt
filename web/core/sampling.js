@@ -319,7 +319,7 @@ function distance(first, second, mode) {
   return (first[0] - second[0]) ** 2 + (first[1] - second[1]) ** 2 + (first[2] - second[2]) ** 2;
 }
 
-function colorSpace(rgb, mode) {
+export function colorSpace(rgb, mode) {
   return mode === 'natural' ? rgb.map(rgbToLab) : rgb;
 }
 
@@ -356,7 +356,7 @@ export function paletteRgb(name, libraries) {
   return colors.map(hex => [0, 2, 4].map(i => parseInt(hex.slice(i, i + 2), 16)));
 }
 
-function representatives(rgb, weights, budget = 2048) {
+export function representatives(rgb, weights, budget = 2048) {
   if (rgb.length <= budget) return [rgb, weights];
   let bins;
   for (const shift of [3, 4, 5]) {
@@ -375,7 +375,7 @@ function representatives(rgb, weights, budget = 2048) {
   return [sorted.map(([, bin]) => rgb[bin.index]), Float64Array.from(sorted, ([, bin]) => bin.weight)];
 }
 
-function selectPalette(rgb, weights, count, mode) {
+export function selectPalette(rgb, weights, count, mode) {
   if (rgb.length <= count) return rgb;
   const points = colorSpace(rgb, mode);
   let first = 0;

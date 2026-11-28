@@ -39,6 +39,8 @@ The lightweight edition uses the system WebView: Windows prompts to install miss
 3. **Adjust colors if needed**: colors are unlimited by default. You can limit the color count or choose a palette. Color adjustments happen after restoration and do not change the recovered grid.
 4. **Download the PNG**: leave the export scale at its default of **1** to save the native low-resolution image. Choose **2–16** for nearest-neighbor enlargement, without regenerating the result.
 
+**GIF animation**: select a frame to export as PNG, or enable whole-animation processing to export a GIF. Frames share a grid and palette, retaining their order, timing and loop count. Animation exports support 1×/2× scaling and up to 255 visible colors, with binary transparency. Animation parameter/color changes require regeneration; static-image recoloring is unchanged. See [GIF usage and limits](docs/GIF_ANIMATION.md).
+
 To specify the resolution, enable **Fixed size** below local grid adjustment, enter **X (width) × Y (height)**, and generate again. The algorithm fixes the number of columns and rows, adjusts cuts toward source edges, and uses the existing cell sampler. It does not resize an automatically generated result. Turning local adjustment off keeps global phase fitting only.
 
 Fixed mode covers the entire source and overrides spacing search and square-grid options. A different aspect ratio changes the output proportions without cropping. Each axis must be 1–4096 and no larger than the corresponding source dimension, with at most one million output pixels. Use export scale for enlargement. This is a user-constrained grid, not proof of a unique original grid.

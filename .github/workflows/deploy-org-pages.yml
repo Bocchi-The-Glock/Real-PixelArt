@@ -47,6 +47,14 @@ jobs:
           python scripts/export_web_reference.py
           npm --prefix web test
 
+      - name: Verify GIF encoding with an independent decoder
+        run: |
+          node scripts/emit_web_gifs.mjs
+          python scripts/verify_web_gifs.py
+
+      - name: Check the shipped resource manifest is current
+        run: node web/build.mjs --check
+
       - name: Build static website
         run: node web/build.mjs --out build/pages
 

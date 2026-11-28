@@ -21,8 +21,9 @@ fn export_extension(name: &str, bytes: &[u8]) -> Result<&'static str, String> {
     }
     match Path::new(name).extension().and_then(|value| value.to_str()) {
         Some("png") if bytes.starts_with(b"\x89PNG\r\n\x1a\n") => Ok("png"),
+        Some("gif") if bytes.starts_with(b"GIF89a") || bytes.starts_with(b"GIF87a") => Ok("gif"),
         Some("zip") if bytes.starts_with(b"PK\x03\x04") => Ok("zip"),
-        _ => Err("Only generated PNG and ZIP files can be saved".into()),
+        _ => Err("Only generated PNG, GIF and ZIP files can be saved".into()),
     }
 }
 
@@ -51,6 +52,8 @@ async fn save_export(app: tauri::AppHandle, name: String, bytes: Vec<u8>) -> Res
                 .add_filter(
                     if extension == "png" {
                         "PNG image"
+                    } else if extension == "gif" {
+                        "GIF animation"
                     } else {
                         "ZIP process details"
                     },
@@ -165,6 +168,10 @@ mod tests {
             Ok("png")
         );
         assert_eq!(export_extension("process.zip", b"PK\x03\x04"), Ok("zip"));
+        assert_eq!(export_extension("animation.gif", b"GIF89a"), Ok("gif"));
+        assert_eq!(export_extension("animation.gif", b"GIF87a"), Ok("gif"));
+        assert!(export_extension("animation.gif", b"MZ executable").is_err());
+        assert!(export_extension("../animation.gif", b"GIF89a").is_err());
         for name in ["../image.png", "C:\\image.png", "x/y.png", "x.exe", ""] {
             assert!(export_extension(name, b"\x89PNG\r\n\x1a\n").is_err());
         }

@@ -12,6 +12,12 @@ app.setAppUserModelId('io.github.realpixelart.electron');
 const userData = app.commandLine.getSwitchValue('user-data-dir');
 if (userData) app.setPath('userData', path.resolve(userData));
 const smokeTest = app.commandLine.hasSwitch('smoke-test');
+// Export extensions the UI can hand to the native save dialog.
+const DOWNLOAD_TYPES = new Map([
+  ['.png', 'PNG image'],
+  ['.gif', 'GIF animation'],
+  ['.zip', 'ZIP process details'],
+]);
 let mainWindow;
 const REPOSITORY = 'https://github.com/Bocchi-The-Glock/Real-PixelArt';
 function openRepository(address) {
@@ -65,9 +71,12 @@ if (!app.requestSingleInstanceLock()) {
       if (!item.getURL().startsWith('blob:' + ORIGIN + '/')) { event.preventDefault(); return; }
       const filename = path.basename(item.getFilename());
       const extension = path.extname(filename).toLowerCase();
-      if (!['.png', '.zip'].includes(extension)) { event.preventDefault(); return; }
+      // Every export the UI can produce must be listed here, or the download is
+      // cancelled without any feedback. The animated export (.gif) was missing.
+      const filterName = DOWNLOAD_TYPES.get(extension);
+      if (!filterName) { event.preventDefault(); return; }
       item.setSaveDialogOptions({ defaultPath: path.join(app.getPath('downloads'), filename),
-        filters: [{ name: extension === '.png' ? 'PNG image' : 'ZIP process details', extensions: [extension.slice(1)] }] });
+        filters: [{ name: filterName, extensions: [extension.slice(1)] }] });
     });
     // Keep native edit/window/quit shortcuts on macOS; the web UI provides all tools.
     Menu.setApplicationMenu(process.platform === 'darwin' ? Menu.buildFromTemplate([

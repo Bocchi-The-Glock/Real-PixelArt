@@ -39,6 +39,7 @@
             <img id="original-image" data-i18n-alt="original" draggable="false" hidden>
           </div>
           <div class="zoom-controls" id="original-zoom-controls" hidden>
+            <button id="original-playback" type="button" class="text-button" aria-pressed="false" hidden>暂停预览</button>
             <button id="original-zoom-out" type="button" class="zoom-step" data-i18n-aria="zoomOut" data-i18n-title="zoomOut" disabled>−</button><output id="original-zoom-value">—</output><button id="original-zoom-in" type="button" class="zoom-step" data-i18n-aria="zoomIn" data-i18n-title="zoomIn" disabled>+</button><button id="original-fit" type="button" class="text-button" data-i18n="fit" disabled>适应窗口</button>
           </div>
           </div>
@@ -51,6 +52,7 @@
           <div class="image-viewport">
           <div class="image-stage checker" id="result-stage"><div class="placeholder" id="result-placeholder"><span data-i18n="waiting">等待生成</span></div><img id="result-image" data-i18n-alt="restored" draggable="false" hidden></div>
           <div class="zoom-controls" id="result-zoom-controls" hidden>
+            <button id="result-playback" type="button" class="text-button" aria-pressed="false" hidden>暂停预览</button>
             <button id="result-zoom-out" type="button" class="zoom-step" data-i18n-aria="zoomOut" data-i18n-title="zoomOut" disabled>−</button><output id="result-zoom-value">—</output><button id="result-zoom-in" type="button" class="zoom-step" data-i18n-aria="zoomIn" data-i18n-title="zoomIn" disabled>+</button><button id="result-fit" type="button" class="text-button" data-i18n="fit" disabled>适应窗口</button>
           </div>
           </div>
@@ -77,6 +79,13 @@
             <label><span data-i18n="sampling">取色方式</span><select id="sampling"><option value="robust" data-i18n="robust">稳健取色 · 中心优先</option><option value="center" data-i18n="center">中心采样</option><option value="median" data-i18n="median">中值采样</option></select></label>
             <label><span data-i18n="alpha">透明度</span><select id="alpha-mode"><option value="auto" data-i18n="alphaAuto">保留采样透明度</option><option value="coverage" data-i18n="coverage">按区域覆盖率平均</option><option value="binary" data-i18n="binary">二值透明度</option></select></label>
             <label><span data-i18n="warp">局部网格调整</span><select id="local-warp"><option value="auto" data-i18n="auto">自动</option><option value="off" data-i18n="off">关闭</option></select></label>
+            <label id="frame-row" hidden><span data-i18n="frame">帧</span><input id="frame" type="number" min="1" step="1" value="1" data-i18n-aria="frame" data-i18n-title="frameHelp"><span id="frame-total" class="field-hint"></span></label>
+            <div id="animation-row" class="animation-setting" hidden>
+              <label class="check"><input id="animation" type="checkbox"><span data-i18n="animationMode">整段还原（GIF）</span></label>
+              <label><span data-i18n="animationScale">动图倍数</span><select id="animation-scale"><option value="1">1×</option><option value="2">2×</option></select></label>
+              <p class="field-hint" data-i18n="animationHint">结果不理想时可勾选「固定像素」指定格数</p>
+              <p id="animation-note" class="field-hint" hidden></p>
+            </div>
             <div class="fixed-size-setting" data-i18n-title="fixedPixelsHelp">
               <label class="check"><input id="target-size-enabled" type="checkbox" aria-controls="target-width target-height"><span data-i18n="fixedPixels">固定像素</span></label>
               <div class="fixed-size-inputs"><input id="target-width" type="number" min="1" max="4096" step="1" value="128" placeholder="X" required disabled data-i18n-aria="targetWidth" data-i18n-title="targetWidth"><span aria-hidden="true">×</span><input id="target-height" type="number" min="1" max="4096" step="1" value="128" placeholder="Y" required disabled data-i18n-aria="targetHeight" data-i18n-title="targetHeight"></div>
@@ -107,7 +116,7 @@
             <label><span data-i18n="colorMode">颜色模式</span><select id="color-mode"><option value="natural" data-i18n="natural">自然</option><option value="rgb">RGB</option></select></label>
           </div>
           <p id="palette-note" class="field-hint" hidden></p>
-          <p class="field-hint" data-i18n="colorHelp">在恢复结果上调整，无需重新识别网格。</p>
+          <p id="color-help" class="field-hint" data-i18n="colorHelp">在恢复结果上调整，无需重新识别网格。</p>
         </fieldset>
       </form>
     </section>

@@ -10,6 +10,9 @@ export const DEFAULTS = Object.freeze({
   sampling: 'robust', alpha_mode: 'auto', local_warp: 'auto', photo_mode: 'auto',
   min_pixel_size: 2, max_pixel_size: 64, square: false, confidence_threshold: 0.45,
   target_size: null,
+  // Zero-based frame index for a multi-frame container. `null` keeps the historic
+  // behaviour: a multi-frame image is rejected instead of silently sampled.
+  frame: null,
 });
 
 export function validateScale(scale) {
@@ -56,6 +59,9 @@ export function configuration(options = {}) {
   }
   if (!(config.confidence_threshold >= 0 && config.confidence_threshold <= 1)) {
     throw new Error('confidence_threshold must lie in [0,1]');
+  }
+  if (config.frame !== null && (!Number.isInteger(config.frame) || config.frame < 0)) {
+    throw new Error('frame must be a non-negative integer');
   }
   return config;
 }

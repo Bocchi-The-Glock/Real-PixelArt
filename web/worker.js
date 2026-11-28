@@ -1,8 +1,10 @@
 /* Native JavaScript worker. Input images never leave this browser. */
 import { pixelize } from './core/pipeline.js';
 import { processColors } from './core/sampling.js';
-import { decodeImage, decodePng, encodePng } from './core/tools.js';
+import { openFrames, decodeImage, decodePng, encodePng } from './core/tools.js';
 import { configuration, validateScale } from './core/config.js';
+import { anchorSampleIndices, indexFrames, pixelizeSequence } from './core/sequence.js';
+import { encodeGif } from './core/gif-encode.js';
 import { drawDiagnostics, diagnosticFiles, diagnosticZip, recolorDiagnostics, runtime } from './core/diagnostics.js';
 
 let bootPromise, busy = false;
@@ -41,10 +43,46 @@ self.onmessage = async ({data}) => {
       const debugZip=data.debugZip ? buffer(recolorDiagnostics(data.debugZip,colored)) : null;
       self.postMessage({type:'recolor',id:data.id,native,debugZip,meta:{color_processing:colored.diagnostics,seconds:colored.seconds}},debugZip?[native,debugZip]:[native]); return;
     }
+    if(data.type==='animation') {
+      const request=data.request||{}, config=configuration(request.config||{});
+      const scale=request.scale??1;
+      if(![1,2].includes(scale)) throw new Error('animation scale must be 1 or 2');
+      const stem=(request.name||'image.gif').replace(/\.[^.]*$/,'').replace(/[\/\\:*?"<>|\x00-\x1f]/g,'').replace(/^[. ]+|[. ]+$/g,'')||'image';
+      progress('decoding',data.id);
+      // Frame-at-a-time access: the pipeline asks for a bounded sample, then every
+      // frame, and each decode is released immediately.
+      let decodes=0, decodeTotal=0;
+      const opened=await openFrames(data.bytes,()=>{
+        decodes++;
+        self.postMessage({type:'progress',key:'frames',id:data.id,done:decodes,total:decodeTotal});
+      });
+      // The pipeline decodes the anchor sample first, then every frame once.
+      decodeTotal=opened.frameCount===1?1:opened.frameCount+anchorSampleIndices(opened.frameCount,opened.width*opened.height*opened.frameCount).length;
+      try {
+        progress('restoring',data.id);
+        const result=await pixelizeSequence({frameCount:opened.frameCount,durations:opened.durations,
+          loop:opened.loop,width:opened.width,height:opened.height,getFrame:opened.getFrame},config,libraries);
+        progress('encoding',data.id);
+        const frames=indexFrames(result.frames,result.palette,scale);
+        const gif=encodeGif({width:result.frames[0].width*scale,height:result.frames[0].height*scale,
+          frames,palette:result.palette,durations:result.durations,loop:result.loop});
+        const payload=buffer(gif);
+        self.postMessage({type:'animation',id:data.id,gif:payload,meta:{
+          kind:'animation',name:stem+'.gif',frames:result.frames.length,
+          width:result.frames[0].width*scale,height:result.frames[0].height*scale,scale,
+          grid:result.grid,confidence:result.confidence,colors:result.palette.length,
+          bytes:gif.length,durations:result.durations,loop:result.loop,
+          duration_ms:result.durations.reduce((sum,delay)=>sum+delay,0),anchor:result.anchor,
+          timings:result.timings,warnings:result.diagnostics.warnings,
+          color_processing:{applied:true,output_colors:result.palette.length},
+        }},[payload]);
+      } finally { opened.close(); }
+      return;
+    }
     if(data.type!=='process') throw new Error('Unknown operation');
     progress('processing',data.id);
     const start=performance.now(), request=data.request||{}, config=configuration(request.config||{});
-    const source=await decodeImage(data.bytes), decoded=performance.now();
+    const source=await decodeImage(data.bytes,config.frame), decoded=performance.now();
     const result=pixelize(source,config,libraries);
     const readTime=(decoded-start)/1000;
     result.timings.read_preprocess+=readTime; result.timings.total+=readTime;
@@ -71,6 +109,8 @@ self.onmessage = async ({data}) => {
     self.postMessage(message,transfers);
   } catch(error) {
     const message=String(error.message||error);
-    self.postMessage({type:'error',id:data.id,message,code:/MemoryError|allocation|out of memory|Invalid typed array length|Array buffer allocation/i.test(message)?'memory':'processing'});
+    // `multi_frame` asks the UI for a frame index instead of failing outright.
+    const code=error.code||(/MemoryError|allocation|out of memory|Invalid typed array length|Array buffer allocation/i.test(message)?'memory':'processing');
+    self.postMessage({type:'error',id:data.id,message,code,frames:error.frames});
   } finally { busy=false; }
 };

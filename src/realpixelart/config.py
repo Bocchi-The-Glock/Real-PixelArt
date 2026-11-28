@@ -45,6 +45,9 @@ class Config:
     confidence_threshold: float = 0.45
     no_semitransparent: bool = False
     target_size: tuple[int, int] | None = None
+    # Zero-based index into a multi-frame container. ``None`` keeps the historic
+    # behaviour: animations are rejected, while MPO selects its primary photo.
+    frame: int | None = None
 
     def __post_init__(self):
         validate_color_options(self.colors, self.palette, self.color_mode, self.no_semitransparent)
@@ -60,6 +63,9 @@ class Config:
             object.__setattr__(self, "target_size", tuple(int(value) for value in size))
         if self.sampling not in ("robust", "center", "median"):
             raise ValueError("sampling must be robust, center, or median")
+        if self.frame is not None and (isinstance(self.frame, bool) or not isinstance(self.frame, Integral)
+                                       or self.frame < 0):
+            raise ValueError("frame must be a non-negative integer")
         if self.alpha_mode not in ("auto", "binary", "coverage"):
             raise ValueError("alpha_mode must be auto, binary, or coverage")
         if self.local_warp not in ("auto", "off"):

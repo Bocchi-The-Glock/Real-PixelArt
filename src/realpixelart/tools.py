@@ -6,6 +6,7 @@ palette. Diagnostic thumbnails are for display, not algorithm input.
 from dataclasses import dataclass, field
 import json
 from pathlib import Path
+from numbers import Integral
 from time import perf_counter
 import warnings
 
@@ -24,27 +25,33 @@ class ImageData:
     metadata: dict = field(default_factory=dict)
 
 
-def _oriented_photo(image):
-    """Read one photo, including the primary JPEG in an MPF/MPO container.
+def _oriented_photo(image, frame=None):
+    """Read one photo or frame, including the primary JPEG in an MPF/MPO container.
 
-    MPO is a multi-picture photograph container, not an animation format. Use
-    its unique declared primary image, otherwise the first image, explicitly.
-    Do not change the caller's current frame. Other multi-frame formats remain
-    unsupported; never silently select a GIF/APNG/TIFF frame.
+    A multi-frame container is never sampled silently: ``frame`` selects a frame
+    explicitly, MPO keeps its declared primary image, and every other container
+    is rejected with the frame count and the available remedy. Other multi-frame
+    formats remain unsupported without an explicit ``frame``.
     """
     frames = getattr(image, 'n_frames', 1)
-    if frames != 1 and image.format != 'MPO':
-        raise ValueError(f"only single-frame static images are supported; "
-                         f"detected format={image.format or 'unknown'}, frames={frames}. "
-                         "Export the intended photo/frame as a static PNG or JPEG.")
+    if frame is not None and not 0 <= frame < frames:
+        raise ValueError(f"frame {frame} is outside this image; choose an integer from 0 to {frames - 1}")
     selected = 0
     policy = 'single image'
     if frames > 1:
-        entries = getattr(image, 'mpinfo', {}).get(0xB002, [])
-        primary = [i for i, entry in enumerate(entries[:frames])
-                   if entry.get('Attribute', {}).get('MPType') == 'Baseline MP Primary Image']
-        selected = primary[0] if len(primary) == 1 else 0
-        policy = 'declared MP primary image' if len(primary) == 1 else 'first MPO image'
+        if frame is not None:
+            selected, policy = int(frame), 'explicit frame'
+        elif image.format == 'MPO':
+            entries = getattr(image, 'mpinfo', {}).get(0xB002, [])
+            primary = [i for i, entry in enumerate(entries[:frames])
+                       if entry.get('Attribute', {}).get('MPType') == 'Baseline MP Primary Image']
+            selected = primary[0] if len(primary) == 1 else 0
+            policy = 'declared MP primary image' if len(primary) == 1 else 'first MPO image'
+        else:
+            raise ValueError(f"only single-frame static images are supported; "
+                             f"detected format={image.format or 'unknown'}, frames={frames}. "
+                             f"Select one frame with frame=0..{frames - 1}, "
+                             "or export the intended frame as a static PNG or JPEG.")
     metadata = dict(format=image.format or 'PIL', frames=frames,
                     selected_frame=selected, selection=policy)
     previous = image.tell()
@@ -58,13 +65,19 @@ def _oriented_photo(image):
     return oriented, metadata
 
 
-def load_image(image) -> ImageData:
+def load_image(image, frame=None) -> ImageData:
     """Accept a path, PIL image, or HxWx3/4 uint8 / float [0,1] array.
 
+    ``frame`` selects one frame of a multi-frame container by zero-based index;
+    without it a multi-frame container is rejected instead of silently sampled.
     Computation uses encoded sRGB, not linear radiometry. Hidden RGB is cleared
     only where alpha is zero; the visible input is otherwise left untouched.
     """
+    if frame is not None and (isinstance(frame, bool) or not isinstance(frame, Integral) or frame < 0):
+        raise ValueError("frame must be a non-negative integer")
     if isinstance(image, np.ndarray):
+        if frame not in (None, 0):
+            raise ValueError("frame is outside this image; an array contains only frame 0")
         metadata = dict(format='array', frames=1, selected_frame=0, selection='single image')
         a = np.asarray(image)
         if a.ndim != 3 or a.shape[-1] not in (3, 4) or min(a.shape[:2]) < 1:
@@ -88,10 +101,10 @@ def load_image(image) -> ImageData:
                 if isinstance(image, Image.Image):
                     # Copying a PIL image can discard a modified in-memory Exif
                     # object. Transpose first; exif_transpose returns a copy.
-                    im, metadata = _oriented_photo(image)
+                    im, metadata = _oriented_photo(image, frame)
                 else:
                     with Image.open(image) as opened:
-                        im, metadata = _oriented_photo(opened)
+                        im, metadata = _oriented_photo(opened, frame)
                 if min(im.size) < 1:
                     raise ValueError("image dimensions must be positive")
                 has_alpha = "A" in im.getbands() or "transparency" in im.info

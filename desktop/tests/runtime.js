@@ -97,6 +97,24 @@ window.addEventListener('DOMContentLoaded', async () => {
     fixed.checked = true; change(fixed);
     document.querySelector('#reset').click();
     assert(!fixed.checked && width.disabled && height.disabled && width.value === '128' && height.value === '128', 'Reset did not restore fixed-size defaults');
+    await progress('testing GIF generation and native download');
+    const gifTransfer = new DataTransfer();
+    gifTransfer.items.add(new File([bytes(window.__SMOKE_GIF__)], 'animation.gif', {type: 'image/gif'}));
+    input.files = gifTransfer.files;
+    input.dispatchEvent(new Event('change', {bubbles: true}));
+    await waitFor(() => !document.querySelector('#run').disabled);
+    document.querySelector('#run').click();
+    await waitFor(() => !document.querySelector('#animation-row').hidden && !document.querySelector('#download').disabled);
+    fixed.checked = true; change(fixed);
+    width.value = '8'; change(width); height.value = '8'; change(height);
+    const animation = document.querySelector('#animation');
+    animation.checked = true; animation.dispatchEvent(new Event('change', {bubbles: true}));
+    const animationScale = document.querySelector('#animation-scale');
+    animationScale.value = '2'; animationScale.dispatchEvent(new Event('change', {bubbles: true}));
+    document.querySelector('#run').click();
+    await waitFor(() => !document.querySelector('#download').disabled);
+    document.querySelector('#download').click();
+    await waitFor(() => downloads.includes('animation.gif') && !links.at(-1).dataset.saving);
     assert(errors.length === 0, errors.join('\n'));
     await progress('exports complete');
     await invoke('finish_smoke', {report: {ok: true, outputs, downloads, ready_ms: readyMs,

@@ -5,6 +5,9 @@ let file = null, worker = null, busy = false, operation = '', generation = 0, de
 let engine = { state: 'idle', key: 'starting', detail: '' };
 let result = null, stale = false, urls = [], originalUrl = null, downloadUrl = null, previewUnavailable = false;
 let palettes = [], colorTimer = null, colorDirty = false;
+let frameCount = null; // Frames in the imported animation; null for a still image.
+let jobTimer = null;
+const previews = { original: { animated: false, paused: false, canvas: null }, result: { animated: false, paused: false, canvas: null } };
 let colorCount = null, colorMaximum = 512, colorRevision = 0, pendingColorRevision = 0;
 const colorMinimumStop = 200; // Short, distinct stops for Unlimited and 2.
 const views = { original: { factor: null, x: 0, y: 0 }, result: { factor: null, x: 0, y: 0 } };
@@ -27,9 +30,17 @@ function renderState() {
   $('original-placeholder').querySelector('strong').textContent = t(previewUnavailable ? 'previewLater' : 'choose');
   $('scale-value').textContent = `${$('scale').value}×`;
   if (result) {
-    const [width, height] = result.meta.grid.output_size, scale = Number($('scale').value);
-    $('result-size').textContent = `${width} × ${height}` + (scale === 1 ? '' : ` (${width * scale} × ${height * scale})`);
+    if (result.kind === 'animation') {
+      $('result-size').textContent = `${result.meta.width} × ${result.meta.height}`;
+    } else {
+      const [width, height] = result.meta.grid.output_size, scale = Number($('scale').value);
+      $('result-size').textContent = `${width} × ${height}` + (scale === 1 ? '' : ` (${width * scale} × ${height * scale})`);
+    }
   } else $('result-size').textContent = '—';
+  $('download').textContent = t(result?.kind === 'animation' ? 'downloadGif' : 'download');
+  $('color-help').textContent = t(animationEnabled() ? 'animationColorHelp' : 'colorHelp');
+  renderFrame();
+  renderPlayback();
   renderColorLimit();
   let visibleStatus = status;
   if (engine.state === 'loading' && status.kind !== 'error') visibleStatus = { key: engine.key, kind: 'busy' };
@@ -61,7 +72,17 @@ function setStatus(key, kind = '', values = {}) {
   renderState();
 }
 function setBusy(value, kind = '') {
+  clearTimeout(jobTimer);
   busy = value; operation = kind;
+  if (value) {
+    const id = generation;
+    jobTimer = setTimeout(() => {
+      if (!busy || id !== generation) return;
+      generation++; worker?.terminate(); worker = null;
+      engine = { state: 'idle', key: 'starting', detail: '' };
+      setBusy(false); setStatus('processingTimeout', 'error');
+    }, 300000);
+  }
   $('settings-fields').disabled = value;
   $('color-fields').disabled = value && kind !== 'recolor';
   $('run').disabled = value || !file || !defaults;
@@ -84,6 +105,7 @@ function invalidate() {
 }
 function clearResult() {
   clearTimeout(colorTimer); colorDirty = false;
+  clearPlayback('result');
   for (const url of urls) URL.revokeObjectURL(url);
   if (downloadUrl) URL.revokeObjectURL(downloadUrl);
   urls = []; downloadUrl = null; result = null; stale = false;
@@ -98,7 +120,9 @@ function clearResult() {
 async function useFile(next) {
   if (busy || !next) return;
   if (next.size > 64 * 1024 * 1024) { setStatus('largeFile', 'error'); return; }
-  file = next; generation++; clearResult(); previewUnavailable = false;
+  file = next; generation++; clearResult(); previewUnavailable = false; clearFrame();
+  clearPlayback('original');
+  previews.original.animated = next.type === 'image/gif' || /\.gif$/i.test(next.name);
   Object.assign(views.original, { factor: null, x: 0, y: 0 });
   if (originalUrl) URL.revokeObjectURL(originalUrl);
   originalUrl = URL.createObjectURL(file);
@@ -107,6 +131,43 @@ async function useFile(next) {
   $('original-image').src = originalUrl; $('original-size').textContent = '—';
   refreshZoom();
   setStatus('ready');
+}
+// Keep the animated image as the source and freeze only its visible preview.
+// A canvas avoids encoding another image or creating a second object URL.
+function clearPlayback(name) {
+  const state = previews[name];
+  state.canvas?.remove();
+  if (state.canvas) state.canvas.width = state.canvas.height = 0;
+  state.canvas = null; state.paused = false; state.animated = false;
+  $(`${name}-image`).style.visibility = '';
+}
+function renderPlayback() {
+  for (const [name, state] of Object.entries(previews)) {
+    const button = $(`${name}-playback`), image = $(`${name}-image`);
+    button.hidden = !state.animated || image.hidden;
+    button.disabled = !image.complete || !image.naturalWidth;
+    button.textContent = t(state.paused ? 'playPreview' : 'pausePreview');
+    button.setAttribute('aria-pressed', String(state.paused));
+  }
+}
+for (const name of Object.keys(previews)) {
+  $(`${name}-playback`).onclick = () => {
+    const state = previews[name], image = $(`${name}-image`);
+    if (!state.animated || image.hidden || !image.complete || !image.naturalWidth) return;
+    if (state.paused) {
+      const animated = state.animated; clearPlayback(name); state.animated = animated;
+    } else {
+      const canvas = document.createElement('canvas');
+      canvas.width = image.naturalWidth; canvas.height = image.naturalHeight;
+      const context = canvas.getContext('2d');
+      if (!context) return;
+      context.drawImage(image, 0, 0);
+      canvas.className = 'paused-preview'; canvas.setAttribute('aria-hidden', 'true');
+      state.canvas = canvas; state.paused = true; image.after(canvas);
+      image.style.visibility = 'hidden'; renderZoom(name);
+    }
+    renderPlayback();
+  };
 }
 function zoomBounds(name) {
   const image = $(`${name}-image`), stage = $(`${name}-stage`), padding = getComputedStyle(stage);
@@ -134,6 +195,9 @@ function renderZoom(name) {
     view[axis] = Math.max(-limit, Math.min(limit, view[axis]));
   }
   image.style.transform = `translate(${(stage.clientWidth - image.naturalWidth * factor) / 2 + view.x}px, ${(stage.clientHeight - image.naturalHeight * factor) / 2 + view.y}px)`;
+  if (previews[name].canvas) {
+    for (const property of ['width', 'height', 'transform']) previews[name].canvas.style[property] = image.style[property];
+  }
   stage.scrollTo(0, 0);
   $(`${name}-zoom-in`).disabled = factor >= bounds.max;
   $(`${name}-zoom-out`).disabled = factor <= bounds.min;
@@ -198,9 +262,9 @@ for (const name of Object.keys(views)) {
       { x: event.clientX, y: event.clientY });
   }, { passive: false });
 }
-$('original-image').onload = () => { $('original-size').textContent = `${$('original-image').naturalWidth} × ${$('original-image').naturalHeight}`; refreshZoom(); };
+$('original-image').onload = () => { $('original-size').textContent = `${$('original-image').naturalWidth} × ${$('original-image').naturalHeight}`; refreshZoom(); renderPlayback(); };
 $('original-image').onerror = () => { previewUnavailable = true; $('original-image').hidden = true; $('original-placeholder').hidden = false; refreshZoom(); renderState(); };
-$('result-image').onload = refreshZoom;
+$('result-image').onload = () => { refreshZoom(); renderPlayback(); };
 const observer = new ResizeObserver(refreshZoom);
 observer.observe($('original-stage')); observer.observe($('result-stage'));
 $('background').onchange = () => { for (const id of ['original-stage', 'result-stage']) $(id).className = `image-stage ${$('background').value}`; };
@@ -222,12 +286,43 @@ function renderColorLimit() {
   $('colors-increase').disabled = colorCount === null || colorCount >= colorMaximum;
   $('colors').setAttribute('aria-valuetext', label);
 }
+// The frame control is 1-based for the reader and 0-based on the wire.
+function frameConfiguration() {
+  if (frameCount === null) return null;
+  const value = Math.round(Number($('frame').valueAsNumber));
+  return Math.min(frameCount, Math.max(1, Number.isFinite(value) ? value : 1)) - 1;
+}
+function animationEnabled() { return frameCount !== null && $('animation').checked; }
+function renderFrame() {
+  $('frame-row').hidden = frameCount === null;
+  $('animation-row').hidden = frameCount === null;
+  $('frame').max = frameCount === null ? '' : String(frameCount);
+  $('frame-total').textContent = frameCount === null ? '' : t('frameOf', { count: frameCount });
+  // A whole-animation restore and a single-frame pick are mutually exclusive.
+  const animated = animationEnabled();
+  $('frame').disabled = animated;
+  $('animation-scale').disabled = !animated;
+  // Mirror setBusy's rule for the PNG export control, plus the animation case.
+  $('scale').disabled = animated || result?.kind === 'animation' || (busy && operation === 'export');
+  $('debug').disabled = animated;
+  const grid = result?.kind === 'animation' && !stale ? result.meta.grid : null;
+  const native = grid && (grid.native_preserved || grid.sx <= 1.001);
+  $('animation-note').hidden = !native;
+  $('animation-note').textContent = native ? t('animationNativeNote') : '';
+}
+function clearFrame() {
+  frameCount = null; $('frame').value = '1';
+  $('animation').checked = false; $('animation-scale').value = '1';
+  $('animation-note').hidden = true; $('animation-note').textContent = '';
+  visibility();
+}
 function visibility() {
   const fixedSize = $('target-size-enabled').checked;
   for (const id of ['target-width', 'target-height']) $(id).disabled = !fixedSize;
   for (const id of ['square', 'min-size', 'max-size']) $(id).disabled = fixedSize;
   const library = palettes.find(p => p.id === $('palette').value);
   colorMaximum = $('use-palette').checked && library ? library.unique_colors : 512;
+  if (animationEnabled()) colorMaximum = Math.min(255, colorMaximum);
   if (colorCount !== null) colorCount = Math.min(colorMaximum, Math.max(2, colorCount));
   $('palette').disabled = !$('use-palette').checked;
   renderState();
@@ -272,7 +367,7 @@ function colorConfiguration() {
 }
 function configuration() {
   const fixedSize = $('target-size-enabled').checked;
-  return { ...defaults, scale: 1, sampling: $('sampling').value, alpha_mode: $('alpha-mode').value,
+  return { ...defaults, scale: 1, frame: frameConfiguration(), sampling: $('sampling').value, alpha_mode: $('alpha-mode').value,
     local_warp: $('local-warp').value,
     target_size: fixedSize ? [$('target-width').valueAsNumber, $('target-height').valueAsNumber] : null,
     min_pixel_size: fixedSize ? defaults.min_pixel_size : Number($('min-size').value),
@@ -287,6 +382,8 @@ function reset() {
   const before = JSON.stringify(coreConfiguration()), wasDebug = $('debug').checked;
   HTMLFormElement.prototype.reset.call($('settings'));
   HTMLFormElement.prototype.reset.call($('color-settings'));
+  // A reset changes settings, but the imported file still has the same frames.
+  $('animation-note').hidden = true; $('animation-note').textContent = '';
   for (const [key, id] of Object.entries({ sampling: 'sampling', alpha_mode: 'alpha-mode', local_warp: 'local-warp', min_pixel_size: 'min-size', max_pixel_size: 'max-size' })) $(id).value = String(defaults[key]);
   colorCount = defaults.colors;
   $('no-semitransparent').checked = defaults.no_semitransparent;
@@ -301,12 +398,17 @@ function reset() {
   else scheduleColors();
   renderState();
 }
+$('animation').onchange = () => { visibility(); invalidate(); };
+$('animation-scale').onchange = () => invalidate();
 $('settings').addEventListener('input', () => { visibility(); invalidate(); });
 $('color-settings').onsubmit = event => { event.preventDefault(); scheduleColors(); };
 $('color-settings').addEventListener('input', scheduleColors);
 function scheduleColors() {
   colorRevision++; visibility(); clearTimeout(colorTimer);
   if (!result || stale) return;
+  // GIF uses a palette shared by every frame; the static recolor message needs
+  // result.base and cannot be applied to an encoded animation.
+  if (result.kind === 'animation') { invalidate(); setStatus('animationColorChanged'); return; }
   colorDirty = true;
   if (busy) return; // A running recolor will queue the latest settings on completion.
   setBusy(false);
@@ -323,8 +425,13 @@ function scheduleColors() {
 }
 $('reset').onclick = reset;
 function blobUrl(buffer, mime = 'image/png') { const url = URL.createObjectURL(new Blob([buffer], { type: mime })); urls.push(url); return url; }
+function releaseResultUrl(url) {
+  URL.revokeObjectURL(url);
+  urls = urls.filter(item => item !== url);
+}
 function showResult(data) {
   clearResult(); result = data;
+  clearPlayback('original');
   const { meta } = data;
   if (data.original) {
     if (originalUrl) URL.revokeObjectURL(originalUrl);
@@ -351,6 +458,29 @@ function showResult(data) {
   }
   setBusy(false); setStatus('done');
 }
+function showAnimation(data) {
+  clearResult();
+  const url = blobUrl(data.gif, 'image/gif');
+  result = { kind: 'animation', gifUrl: url, meta: data.meta };
+  clearPlayback('original');
+  if (originalUrl) URL.revokeObjectURL(originalUrl);
+  originalUrl = URL.createObjectURL(file);
+  $('original-image').src = originalUrl;
+  previews.original.animated = previews.result.animated = true;
+  previewUnavailable = false;
+  $('original-image').hidden = false; $('original-placeholder').hidden = true;
+  // The result stage is a plain <img>, so the browser plays the GIF in place.
+  $('result-image').src = url; $('result-image').hidden = false; $('result-placeholder').hidden = true;
+  $('metric-grid').textContent = t('animationFrames', { count: data.meta.frames });
+  $('metric-spacing').textContent = `${data.meta.grid.sx.toFixed(2)} × ${data.meta.grid.sy.toFixed(2)}`;
+  $('metric-confidence').textContent = data.meta.confidence.toFixed(3);
+  $('metric-time').textContent = `${data.meta.timings.total.toFixed(2)} s`;
+  $('result-summary').hidden = false;
+  setBusy(false);
+  const megabytes = data.meta.bytes / 1048576;
+  if (megabytes > 3) setStatus('animationBig', 'warn', { size: megabytes.toFixed(1) });
+  else setStatus('animationDone');
+}
 function getWorker() {
   if (!worker) {
     const activeWorker = new Worker(new URL('./worker.js', import.meta.url), { type: 'module' });
@@ -368,17 +498,22 @@ function getWorker() {
         renderState(); return;
       }
       if (data.id !== generation) return;
-      if (data.type === 'progress') { if (busy) setStatus(data.key, 'busy'); return; }
+      if (data.type === 'progress') {
+        if (busy) setStatus(data.key, 'busy', data.total ? { done: data.done, total: data.total } : {});
+        return;
+      }
       setBusy(false);
       if (data.type === 'result') showResult(data);
+      if (data.type === 'animation') showAnimation(data);
       if (data.type === 'recolor') {
         if (pendingColorRevision !== colorRevision) { scheduleColors(); return; }
+        if (!result || result.kind === 'animation' || stale) return;
         result.native = data.native; result.meta.color_processing = data.meta.color_processing;
         result.colorSeconds = data.meta.seconds; colorDirty = false;
         const previous = $('result-image').src;
-        $('result-image').src = blobUrl(data.native); URL.revokeObjectURL(previous);
+        $('result-image').src = blobUrl(data.native); releaseResultUrl(previous);
         if (data.debugZip) {
-          URL.revokeObjectURL($('download-debug').href);
+          releaseResultUrl($('download-debug').href);
           result.debugZip = data.debugZip; $('download-debug').href = blobUrl(data.debugZip, 'application/zip');
         }
         setBusy(false); setStatus('colorDone');
@@ -390,6 +525,12 @@ function getWorker() {
         document.body.append(link); link.click(); link.remove(); setStatus('exported');
       }
       if (data.type === 'error') {
+        // A multi-frame image is never sampled silently: reveal the frame control
+        // and retry with frame 1, which the row makes visible.
+        if (data.code === 'multi_frame' && Number.isInteger(data.frames) && data.frames > 1 && frameCount === null) {
+          frameCount = data.frames; $('frame').value = '1'; renderFrame();
+          setBusy(false); $('settings').requestSubmit(); return;
+        }
         if (data.code === 'memory') {
           // Release the worker and its image buffers. A later
           // request creates a fresh engine, including recoloring/export retries.
@@ -421,19 +562,36 @@ $('settings').onsubmit = async event => {
   invalidate(); setBusy(true, 'process'); setStatus('reading', 'busy');
   try {
     const bytes = await file.arrayBuffer(); if (id !== generation) return;
+    if (frameCount !== null && $('animation').checked) {
+      // Whole-animation restore: one lattice, one palette, GIF out.
+      setStatus('decoding', 'busy');
+      getWorker().postMessage({ type: 'animation', id, bytes, request: {
+        name: file.name, config: configuration(), scale: Number($('animation-scale').value) } }, [bytes]);
+      return;
+    }
+    setStatus('reading', 'busy');
     const preview = $('original-image');
     const preview_size = !previewUnavailable && !preview.hidden && preview.naturalWidth
       ? [preview.naturalWidth, preview.naturalHeight] : null;
     getWorker().postMessage({ type: 'process', id, bytes, request: { name: file.name, config: configuration(), debug: $('debug').checked, preview_size } }, [bytes]);
-  } catch (error) { setBusy(false); setStatus('failed', 'error', { detail: error.message }); }
+  } catch (error) { if (id !== generation) return; setBusy(false); setStatus('failed', 'error', { detail: error.message }); }
 };
 $('download').onclick = () => {
   if (!result || stale || busy || colorDirty) return;
+  if (result.kind === 'animation') {
+    // The GIF is already encoded; hand the blob to the download path.
+    const link = document.createElement('a');
+    link.href = result.gifUrl; link.download = result.meta.name;
+    document.body.append(link); link.click(); link.remove();
+    setStatus('gifExported');
+    return;
+  }
   const bytes = result.native.slice(0), id = ++generation;
   setBusy(true, 'export'); setStatus('exporting', 'busy');
   getWorker().postMessage({ type: 'export', id, bytes, scale: Number($('scale').value) }, [bytes]);
 };
 $('cancel').onclick = () => {
+  clearTimeout(colorTimer);
   generation++; worker?.terminate(); worker = null;
   engine = { state: 'idle', key: 'starting', detail: '' };
   setBusy(false); setStatus('cancelled');
@@ -445,7 +603,8 @@ $('original-stage').onkeydown = event => {
 };
 $('file-input').onchange = () => { useFile($('file-input').files[0]); $('file-input').value = ''; };
 $('clear-file').onclick = () => {
-  file = null; generation++; clearResult(); if (originalUrl) URL.revokeObjectURL(originalUrl); originalUrl = null; previewUnavailable = false;
+  file = null; generation++; clearResult(); clearFrame(); if (originalUrl) URL.revokeObjectURL(originalUrl); originalUrl = null; previewUnavailable = false;
+  clearPlayback('original');
   $('file-input').value = ''; $('clear-file').hidden = true; $('original-image').hidden = true; $('original-image').removeAttribute('src');
   $('original-placeholder').hidden = false; $('original-size').textContent = '—'; setStatus('selectImage');
   Object.assign(views.original, { factor: null, x: 0, y: 0 }); refreshZoom();

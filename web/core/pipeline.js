@@ -37,7 +37,9 @@ export function pixelize(source, options = {}, libraries = {}) {
   t = now();
   const stylized = !!chosen?.metadata.stylized, warnings = [];
   let cells, grid, confidence;
-  if (source.metadata?.frames > 1) warnings.push(`MPO photo: selected frame ${source.metadata.selected_frame + 1} of ${source.metadata.frames} (${source.metadata.selection}); supplementary images ignored.`);
+  if (source.metadata?.frames > 1) warnings.push(source.metadata.format === 'GIF'
+    ? `GIF image: selected frame ${source.metadata.selected_frame + 1} of ${source.metadata.frames}; other frames are not included in this PNG.`
+    : `MPO photo: selected frame ${source.metadata.selected_frame + 1} of ${source.metadata.frames} (${source.metadata.selection}); supplementary images ignored.`);
   if (!chosen) {
     const [mode, nearOpaque] = resolveAlphaMode(image, config.alpha_mode);
     cells = { rgba: image.data, width: w, height: h, confidence: new Float32Array(w*h),

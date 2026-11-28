@@ -31,7 +31,7 @@ def pixelize(image, config=None):
     if not isinstance(config, Config):
         raise TypeError("config must be a Config instance")
     start = perf_counter()
-    data = load_image(image)
+    data = load_image(image, frame=config.frame)
     rgba = data.rgba
     h, w = rgba.shape[:2]
     if config.target_size is not None and (config.target_size[0] > w or config.target_size[1] > h):
@@ -64,7 +64,7 @@ def pixelize(image, config=None):
     t = perf_counter()
     warnings = []
     source = None
-    if data.metadata.get('frames', 1) > 1:
+    if data.metadata.get('format') == 'MPO' and data.metadata.get('frames', 1) > 1:
         warnings.append(f"MPO photo: selected frame {data.metadata['selected_frame'] + 1} of "
                         f"{data.metadata['frames']} ({data.metadata['selection']}); supplementary images ignored.")
     if chosen is None:

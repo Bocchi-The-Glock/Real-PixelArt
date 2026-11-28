@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { runInNewContext } from 'node:vm';
 const source = await readFile(new URL('../adapter.js', import.meta.url), 'utf8');
-function harness({missing = [], failSave = false} = {}) {
+function harness({missing = [], failSave = false, bytes = [137, 80, 78, 71]} = {}) {
   const listeners = {}, calls = [], alerts = [];
   const context = {
     Uint8Array, console,
@@ -15,7 +15,7 @@ function harness({missing = [], failSave = false} = {}) {
         calls.push({name, args}); if (failSave) throw new Error('Disk full'); return true;
       }}},
     },
-    fetch: async () => ({arrayBuffer: async () => new Uint8Array([137, 80, 78, 71]).buffer}),
+    fetch: async () => ({arrayBuffer: async () => new Uint8Array(bytes).buffer}),
   };
   for (const name of ['Worker', 'OffscreenCanvas', 'CompressionStream', 'DecompressionStream', 'createImageBitmap']) {
     if (!missing.includes(name)) context[name] = function () {};
@@ -37,6 +37,15 @@ test('ordinary external links are left to the window navigation handler', async 
   const h = harness();
   await h.listeners.click({target: {closest: () => ({href: 'https://github.com', dataset: {}})}});
   assert.equal(h.calls.length, 0);
+});
+
+test('GIF download forwards its filename and exact bytes to native export', async () => {
+  const bytes = Array.from(new TextEncoder().encode('GIF89a'));
+  const h = harness({bytes}), link = {href: 'blob:local/animation', download: 'animation.gif', dataset: {}};
+  await h.listeners.click({target: {closest: () => link}, preventDefault() {}});
+  assert.equal(h.calls[0].args.name, 'animation.gif');
+  assert.deepEqual(Array.from(h.calls[0].args.bytes), bytes);
+  assert.equal(link.dataset.saving, undefined);
 });
 test('failed save allows retry and reports the failure', async () => {
   const h = harness({failSave: true}), link = {href: 'blob:image', download: 'a.png', dataset: {}};

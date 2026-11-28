@@ -4,7 +4,7 @@ The Python API and browser engine implement the same stages. The website and
 Tauri and Electron apps share the JavaScript engine; neither ships a Python interpreter.
 Start at `pipeline.pixelize()` (Python) or `core/pipeline.js` (JavaScript).
 
-## Five functional modules
+## Functional modules
 
 | File | Responsibility | Main entry points |
 | --- | --- | --- |
@@ -13,6 +13,7 @@ Start at `pipeline.pixelize()` (Python) or `core/pipeline.js` (JavaScript).
 | `grid.py` | Source-resolution features, grid detection, cuts, validation and fallback selection. | `extract_features`, `detect_grid`, `fit_target_grid`, `validate_grid_segments`, `route_image` |
 | `sampling.py` | Cell colors/alpha, color distance, optional reduction and palette matching. | `recover_cells`, `render_cells`, `process_colors` |
 | `tools.py` | Decode/normalize images, export PNGs and draw optional diagnostics. | `load_image`, `to_pil`, `export_png`, `save_result`, `write_debug` |
+| `sequence.py` | Restore animations using a shared grid/palette, validate budgets, export GIF atomically. | `load_frames`, `pixelize_sequence`, `export_gif` |
 
 `__init__.py` exposes the public API; `__main__.py` parses CLI arguments.
 `palettes.json` stores color libraries. NumPy and Pillow remain the only runtime
@@ -26,6 +27,7 @@ grid     -> config
 sampling -> config, tools
 tools    -> config
 config   -> Python standard library
+sequence -> pipeline, config, grid, sampling, tools
 ```
 
 Lower-level modules must not import `pipeline` or the package root. Avoid cycles
@@ -80,6 +82,8 @@ python scripts/export_web_reference.py
 npm --prefix web test
 node web/build.mjs
 node web/build.mjs --check
+node scripts/emit_web_gifs.mjs
+python scripts/verify_web_gifs.py
 cd desktop
 npm ci
 npm test
@@ -94,6 +98,10 @@ performance separately: warm up both versions, alternate execution order and
 report repeated measurements with the environment. Preserve slow results too.
 
 Commit the JavaScript source and updated `web/core-manifest.json` with changes.
+Website text uses LF line endings through `.gitattributes`, so manifest hashes
+also match on Linux CI. GIF tests include an independent Pillow decode of the
+JavaScript encoder output; keep timing, duplicate frames, transparency, disposal
+and resource-limit tests when editing the animation modules.
 The existing desktop executable needs rebuilding for a new release. See
 [web architecture](../web/README.md) for the module map and parity constraints.
 Python is used only for reference tests during development/CI; building or

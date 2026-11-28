@@ -22,7 +22,8 @@ from PIL import Image, ImageDraw, ImageFilter
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
-from realpixelart import Config, pixelize
+from realpixelart import Config, pixelize, pixelize_sequence
+from realpixelart.sequence import FrameSource, _indexed_frames
 from realpixelart.tools import load_image, to_pil
 
 
@@ -154,6 +155,76 @@ def export_case(output_dir, index, name, source, options):
     return filename
 
 
+def animation(count=3, spacing=6, width=24, height=20, seed=7, transparent=False):
+    """Pixel-art animation: static background, one block stepping to the right.
+
+    Twelve background colours keep the palette small enough that no GIF cap
+    kicks in, so the sequence cases compare the shared-palette path itself.
+    """
+    colours = np.array([[38, 44, 58], [92, 64, 51], [128, 148, 96], [208, 196, 152],
+                        [64, 108, 148], [232, 224, 208], [148, 96, 140], [204, 128, 92],
+                        [84, 152, 148], [176, 176, 184], [40, 72, 96], [252, 244, 220]], np.uint8)
+    generator = np.random.default_rng(seed)
+    background = colours[generator.integers(0, len(colours), (height, width))]
+    images = []
+    for step in range(count):
+        low = background.copy()
+        low[2:5, 2 + 3 * step:5 + 3 * step] = (250, 60, 60)
+        array = np.zeros((height, width, 4), np.uint8)
+        array[..., :3] = low
+        array[..., 3] = 255
+        if transparent:
+            for edge in (array[:1], array[-1:], array[:, :1], array[:, -1:]):
+                edge[..., 3] = 0
+        images.append(Image.fromarray(array, "RGBA").resize(
+            (width * spacing, height * spacing), Image.Resampling.NEAREST))
+    return images
+
+
+def sequence_cases():
+    yield "seq-anim-3f", animation(3), {}
+    yield "seq-anim-5f-colors16", animation(5, seed=11), {"colors": 16}
+    yield "seq-anim-alpha-4f", animation(4, seed=23, transparent=True), {"colors": 8, "alpha_mode": "binary"}
+
+
+def export_sequence(output_dir, index, name, images, options):
+    """One animation: source frames in, restored frames plus export tables out."""
+    config = Config(**options)
+    # Explicit timing: a bare frame list carries no container timing to verify.
+    arrays = [np.asarray(image.convert("RGBA")) for image in images]
+    source = FrameSource(arrays, [80] * len(arrays), 0,
+                         dict(format="fixture", frames=len(arrays), selection="all frames"))
+    result = pixelize_sequence(source, config)
+    stem = f"{index:02}"
+    sources, outputs, indices = [], [], []
+    for frame_index, (image, restored) in enumerate(zip(images, result.frames)):
+        source_name, output_name = f"{stem}-s{frame_index}.rgba", f"{stem}-o{frame_index}.rgba"
+        (output_dir / source_name).write_bytes(image.convert("RGBA").tobytes())
+        (output_dir / output_name).write_bytes(restored.convert("RGBA").tobytes())
+        sources.append({"width": image.width, "height": image.height, "source": source_name})
+        outputs.append({"width": restored.width, "height": restored.height, "source": output_name})
+    palette = np.asarray(result.palette, np.uint8)
+    indexed = _indexed_frames([np.asarray(frame.convert("RGBA")) for frame in result.frames], palette, 1)
+    for frame_index, frame in enumerate(indexed):
+        index_name = f"{stem}-i{frame_index}.rgba"
+        (output_dir / index_name).write_bytes(frame.tobytes())
+        indices.append({"width": frame.width, "height": frame.height, "source": index_name})
+    record = {
+        "name": name, "config": asdict(config),
+        "frames": sources,
+        "expected": {
+            "duration": result.durations, "loop": result.loop,
+            "grid": result.grid, "confidence": result.confidence,
+            "palette": palette.tolist(),
+            "frames": outputs, "indexed": indices,
+            "warnings": result.diagnostics["warnings"],
+        },
+    }
+    filename = f"{stem}.json"
+    (output_dir / filename).write_text(json.dumps(record, separators=(",", ":")), encoding="utf-8")
+    return filename
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output-dir", type=Path, default=ROOT / "build/web-reference")
@@ -165,7 +236,14 @@ def main():
         manifest.append(export_case(args.output_dir, index, name, source, options))
         print(name, flush=True)
     (args.output_dir / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
-    print(f"Exported {len(manifest)} cases to {args.output_dir}")
+    sequence_dir = args.output_dir / "sequences"
+    sequence_dir.mkdir(exist_ok=True)
+    sequences = []
+    for index, (name, images, options) in enumerate(sequence_cases()):
+        sequences.append(export_sequence(sequence_dir, index, name, images, options))
+        print(name, flush=True)
+    (sequence_dir / "manifest.json").write_text(json.dumps(sequences), encoding="utf-8")
+    print(f"Exported {len(manifest)} cases and {len(sequences)} animations to {args.output_dir}")
 
 
 if __name__ == "__main__":

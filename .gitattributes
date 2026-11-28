@@ -1,0 +1,9 @@
+# Website hashes must match on Windows checkouts and Linux CI.
+web/**/*.js text eol=lf
+web/**/*.json text eol=lf
+web/**/*.svg text eol=lf
+web/*.js text eol=lf
+web/*.mjs text eol=lf
+web/*.json text eol=lf
+web/*.html text eol=lf
+web/*.css text eol=lf

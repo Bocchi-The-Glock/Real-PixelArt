@@ -11,7 +11,7 @@ import numpy as np
 import pytest
 from PIL import Image, ImageFilter
 
-from realpixelart import Config, pixelize, save_result, export_png
+from realpixelart import Config, pixelize, save_result, export_png, export_gif, load_frames, pixelize_sequence
 from realpixelart.grid import extract_features, axis_segment_evidence, detect_grid, make_lines
 from realpixelart.tools import load_image, to_pil
 from realpixelart.sampling import recover_cells, quantize_cells
@@ -69,7 +69,7 @@ def test_core_modules_have_one_way_dependencies():
     package = Path(__file__).resolve().parents[1] / "realpixelart"
     modules = {path.stem: path for path in package.glob("*.py")}
     assert set(modules) == {
-        "__init__", "__main__", "config", "pipeline", "grid", "sampling", "tools",
+        "__init__", "__main__", "config", "pipeline", "grid", "sampling", "tools", "sequence",
     }
     allowed = {
         "config": set(),
@@ -77,8 +77,9 @@ def test_core_modules_have_one_way_dependencies():
         "tools": {"config"},
         "sampling": {"config", "tools"},
         "pipeline": {"config", "grid", "sampling", "tools"},
-        "__init__": {"config", "pipeline", "sampling", "tools"},
-        "__main__": {"config", "pipeline", "tools"},
+        "sequence": {"config", "grid", "pipeline", "sampling", "tools"},
+        "__init__": {"config", "pipeline", "sampling", "tools", "sequence"},
+        "__main__": {"config", "pipeline", "tools", "sequence"},
     }
     dependencies = {}
     for name, path in modules.items():
@@ -1968,3 +1969,460 @@ def test_cli_fixed_size_validation_has_no_partial_output(tmp_path, size):
     assert completed.returncode != 0
     assert 'Traceback' not in completed.stderr
     assert not output.exists()
+
+
+# GIF input selection, shared grid/palette and export.
+
+def animated_gif(path, colours=('#101010', '#7f7f7f', '#f0f0f0')):
+    frames = [Image.new('RGB', (12, 10), colour) for colour in colours]
+    frames[0].save(path, format='GIF', save_all=True, append_images=frames[1:],
+                   duration=80, loop=0)
+    return path
+
+
+def test_explicit_frame_selects_the_requested_gif_frame(tmp_path):
+    path = animated_gif(tmp_path / 'anim.gif')
+    with Image.open(path) as opened:
+        expected = []
+        for index in range(opened.n_frames):
+            opened.seek(index)
+            expected.append(np.asarray(opened.convert('RGBA'), np.float32) / 255)
+    assert not np.array_equal(expected[0], expected[2])
+    for index, wanted in enumerate(expected):
+        data = load_image(path, frame=index)
+        assert data.metadata == dict(format='GIF', frames=3, selected_frame=index,
+                                     selection='explicit frame')
+        np.testing.assert_array_equal(data.rgba, wanted)
+
+
+def test_frame_selection_also_applies_to_mpo(tmp_path):
+    path = tmp_path / 'camera.jpg'
+    primary = Image.new('RGB', (73, 65), '#327cbe')
+    primary.save(path, format='MPO', save_all=True, append_images=[Image.new('RGB', (32, 20), 'red')])
+    # An explicit frame wins over the container's declared primary image.
+    selected = load_image(path, frame=1)
+    assert selected.rgba.shape == (20, 32, 4)
+    assert selected.metadata['selection'] == 'explicit frame'
+    assert selected.metadata['selected_frame'] == 1
+    assert load_image(path, frame=0).rgba.shape == (65, 73, 4)
+    # Without a frame the documented MPO policy is unchanged.
+    assert load_image(path).metadata['selection'] == 'declared MP primary image'
+
+
+def test_out_of_range_frame_is_rejected(tmp_path):
+    path = animated_gif(tmp_path / 'anim.gif')
+    with pytest.raises(ValueError, match='outside this image'):
+        load_image(path, frame=3)
+    with pytest.raises(ValueError, match='non-negative integer'):
+        load_image(path, frame=-1)
+
+
+def test_frame_configuration_is_validated():
+    assert Config().frame is None
+    assert Config(frame=2).frame == 2
+    for bad in (-1, 1.5, True):
+        with pytest.raises(ValueError, match='frame must be a non-negative integer'):
+            Config(frame=bad)
+
+
+def test_single_frame_gif_still_loads_without_a_frame(tmp_path):
+    path = tmp_path / 'still.gif'
+    Image.new('RGB', (12, 10), 'red').save(path, format='GIF')
+    data = load_image(path)
+    assert data.metadata == dict(format='GIF', frames=1, selected_frame=0, selection='single image')
+
+
+def test_pixelize_uses_the_configured_frame(tmp_path):
+    path = animated_gif(tmp_path / 'anim.gif', colours=('#101010', '#f0f0f0'))
+    dark = np.asarray(pixelize(path, Config(frame=0)).image.convert('RGB'), np.float64)
+    light = np.asarray(pixelize(path, Config(frame=1)).image.convert('RGB'), np.float64)
+    assert dark.mean() < 40 and light.mean() > 200
+    # No warning is emitted for a frame the caller asked for explicitly.
+    assert not any('MPO photo' in warning
+                   for warning in pixelize(path, Config(frame=1)).diagnostics['warnings'])
+
+
+
+
+def animated_pixel_art(tmp_path, frames=3, spacing=6, width=24, height=20, seed=7, name='anim.gif'):
+    """Pixel-art animation with a static background and a block moving right.
+
+    Twelve background colours keep the GIF round trip exact (no quantization),
+    and the flat cells give the detector a real lattice to find.
+    """
+    palette = np.array([[38, 44, 58], [92, 64, 51], [128, 148, 96], [208, 196, 152],
+                        [64, 108, 148], [232, 224, 208], [148, 96, 140], [204, 128, 92],
+                        [84, 152, 148], [176, 176, 184], [40, 72, 96], [252, 244, 220]], np.uint8)
+    generator = np.random.default_rng(seed)
+    background = palette[generator.integers(0, len(palette), (height, width))]
+    images = []
+    for step in range(frames):
+        low = background.copy()
+        low[2:5, 2 + 3 * step:5 + 3 * step] = (250, 60, 60)
+        art = Image.fromarray(low, 'RGB').resize((width * spacing, height * spacing),
+                                                 Image.Resampling.NEAREST)
+        images.append(art.convert('RGBA'))
+    path = tmp_path / name
+    images[0].save(path, format='GIF', save_all=True, append_images=images[1:],
+                   duration=[80] * frames, loop=0)
+    return path, background, spacing
+
+
+def reopened_frames(path):
+    with Image.open(path) as opened:
+        frames, durations = [], []
+        for index in range(opened.n_frames):
+            opened.seek(index)
+            frames.append(np.asarray(opened.convert('RGBA')).copy())
+            durations.append(opened.info.get('duration'))
+        return frames, durations, opened.info.get('loop')
+
+
+def test_sequence_keeps_frame_count_timing_and_loop(tmp_path):
+    source, _, spacing = animated_pixel_art(tmp_path)
+    result = pixelize_sequence(source, Config())
+    assert result.grid['sx'] == result.grid['sy'] == spacing
+    assert result.grid['output_size'] == [24, 20]
+    assert len(result.frames) == 3
+    output = tmp_path / 'out.gif'
+    info = export_gif(result, output)
+    frames, durations, loop = reopened_frames(output)
+    assert info['frames'] == len(frames) == 3
+    assert durations == [80, 80, 80]
+    assert loop == 0
+    assert frames[0].shape[:2] == (20, 24)
+
+
+def test_sequence_uses_one_palette_and_one_lattice(tmp_path):
+    from realpixelart.sequence import _indexed_frames
+    source, background, _ = animated_pixel_art(tmp_path)
+    result = pixelize_sequence(source, Config(colors=16))
+    output = tmp_path / 'out.gif'
+    export_gif(result, output)
+    frames, _, _ = reopened_frames(output)
+    # The exporter writes one palette and every frame resolves through it.
+    indexed = _indexed_frames([np.asarray(frame.convert('RGBA')) for frame in result.frames],
+                              result.palette, 1)
+    tables = [frame.getpalette() for frame in indexed]
+    assert all(table == tables[0] for table in tables)
+    allowed = set(np.asarray(result.palette, np.uint8).reshape(-1).tolist())
+    for frame in frames:
+        visible = frame[..., 3] > 0
+        assert set(frame[visible][:, :3].reshape(-1).tolist()) <= allowed
+    # Nothing drifts: the whole animation uses at most the fitted palette size.
+    used = {tuple(colour) for frame in result.frames
+            for colour in np.unique(np.asarray(frame)[np.asarray(frame)[..., 3] > 0][:, :3], axis=0)}
+    assert len(used) <= len(result.palette) <= 16
+    # The moving block survives as one cell-aligned colour.
+    assert tuple(int(value) for value in np.asarray(result.frames[0])[2, 2, :3]) == (250, 60, 60)
+
+
+def test_anchor_sampling_uses_nearest_even_ties():
+    # 54 frames at 49.8M pixels samples three: 0, 26.5 -> 26, 53. Python's
+    # round() is nearest-even, JavaScript's Math.round is not, so the JS port
+    # uses its own roundEven and this literal list is the shared contract.
+    from realpixelart.sequence import _sample_indices
+    assert _sample_indices(54, 49_800_000) == [0, 26, 53]
+    assert _sample_indices(6, 1_400_000) == [0, 1, 2, 3, 4, 5]
+
+
+def test_file_backed_animation_does_not_retain_frames(tmp_path):
+    # Peak memory must follow the restored output, not the input: a file-backed
+    # source keeps only the path and decodes one frame at a time.
+    source, _, _ = animated_pixel_art(tmp_path)
+    frames = load_frames(source)
+    assert frames.lazy and frames.frames is None
+    assert frames.frame_count == 3
+    assert frames.total_pixels == 3 * 144 * 120
+    assert frames.durations == [80, 80, 80] and frames.loop == 0
+    seen = []
+    with frames.open_frames() as iterate:
+        for index, frame in iterate([0, 2]):
+            seen.append((index, frame.shape))
+    assert seen == [(0, (120, 144, 4)), (2, (120, 144, 4))]
+    # A caller-supplied list has nothing to stream and stays eager.
+    with Image.open(source) as opened:
+        opened.seek(1)
+        eager = load_frames([opened.copy()])
+    assert not eager.lazy and eager.frame_count == 1
+
+
+def test_sequence_honours_a_fixed_output_size(tmp_path):
+    # The escape hatch for material where automatic detection abstains: the user
+    # states the cell count, and every frame shares that one lattice.
+    source, _, _ = animated_pixel_art(tmp_path)
+    result = pixelize_sequence(source, Config(target_size=(12, 10)))
+    assert result.grid['output_size'] == [12, 10]
+    for frame in result.frames:
+        assert frame.size == (12, 10)
+    assert len({frame.size for frame in result.frames}) == 1
+    assert result.durations == [80, 80, 80]
+    output = tmp_path / 'fixed.gif'
+    info = export_gif(result, output)
+    assert info['size'] == [12, 10]
+    frames, durations, loop = reopened_frames(output)
+    assert len(frames) == 3 and durations == [80, 80, 80] and loop == 0
+    # All frames still resolve through one palette table.
+    assert len({tuple(colour) for frame in result.frames
+                for colour in np.unique(np.asarray(frame)[np.asarray(frame)[..., 3] > 0][:, :3], axis=0)}) <= len(result.palette)
+
+
+def test_sequence_keeps_static_regions_identical(tmp_path):
+    source, _, _ = animated_pixel_art(tmp_path)
+    result = pixelize_sequence(source, Config())
+    output = tmp_path / 'out.gif'
+    export_gif(result, output)
+    frames, _, _ = reopened_frames(output)
+    # The block moves across the middle; the top-left corner never changes, so a
+    # stable restore must return identical indices there for every frame.
+    corner = [frame[:2, :2].tobytes() for frame in frames]
+    assert len(set(corner)) == 1
+
+
+def test_single_frame_sequence_matches_pixelize(tmp_path):
+    still = tmp_path / 'still.png'
+    art = Image.new('RGBA', (16, 12), (40, 80, 120, 255))
+    art.paste(Image.new('RGBA', (4, 4), (230, 60, 60, 255)), (6, 4))
+    art.save(still)
+    single = pixelize_sequence([art.copy()], Config())
+    reference = pixelize(still, Config())
+    np.testing.assert_array_equal(np.asarray(single.frames[0]), np.asarray(reference.image))
+
+
+def test_sequence_limits_are_enforced():
+    from realpixelart.sequence import FRAME_LIMIT, FrameSource, TOTAL_PIXEL_LIMIT
+    tiny = np.zeros((2, 2, 4), np.uint8)
+    too_many = FrameSource([tiny] * (FRAME_LIMIT + 1), [10] * (FRAME_LIMIT + 1), 0)
+    with pytest.raises(ValueError, match='frames; the limit'):
+        pixelize_sequence(too_many, Config())
+    # The same buffer repeated keeps the test's own memory flat while the total
+    # pixel budget is what the limit sees.
+    big = np.zeros((2000, 2000, 4), np.uint8)
+    frames = TOTAL_PIXEL_LIMIT // (big.shape[0] * big.shape[1]) + 2
+    heavy = FrameSource([big] * frames, [10] * frames, 0)
+    with pytest.raises(ValueError, match='in total'):
+        pixelize_sequence(heavy, Config())
+
+
+def test_sequence_scale_doubles_the_output(tmp_path):
+    source, _, _ = animated_pixel_art(tmp_path)
+    result = pixelize_sequence(source, Config())
+    output = tmp_path / 'out-2x.gif'
+    info = export_gif(result, output, 2)
+    assert info['size'] == [48, 40]
+    frames, durations, _ = reopened_frames(output)
+    assert len(frames) == 3 and durations == [80, 80, 80]
+    assert frames[0].shape[:2] == (40, 48)
+
+
+def test_cli_animated_gif_roundtrip(tmp_path):
+    source, _, _ = animated_pixel_art(tmp_path)
+    completed = invoke('-i', source, '-o', tmp_path / 'cli.gif', cwd=tmp_path)
+    assert completed.returncode == 0, completed.stderr
+    assert 'frames=3' in completed.stdout
+    frames, durations, _ = reopened_frames(tmp_path / 'cli.gif')
+    assert len(frames) == 3 and durations == [80, 80, 80]
+
+
+def test_cli_gif_output_rejects_frame_and_debug(tmp_path):
+    source, _, _ = animated_pixel_art(tmp_path)
+    with_frame = invoke('-i', source, '-o', tmp_path / 'a.gif', '--frame', 0, cwd=tmp_path)
+    assert with_frame.returncode == 2 and 'single frame' in with_frame.stderr
+    with_debug = invoke('-i', source, '-o', tmp_path / 'b.gif', '--debug', cwd=tmp_path)
+    assert with_debug.returncode == 2 and 'not implemented' in with_debug.stderr
+    assert not (tmp_path / 'a.gif').exists() and not (tmp_path / 'b.gif').exists()
+
+
+@pytest.mark.parametrize('blank', [False, True])
+@pytest.mark.parametrize('loop', [None, 0, 7])
+def test_gif_export_preserves_identical_frames_and_zero_delay(tmp_path, blank, loop):
+    from realpixelart.sequence import FrameSource
+    image = np.full((2, 3, 4), (17, 49, 83, 0 if blank else 255), np.uint8)
+    result = pixelize_sequence(FrameSource([image] * 3, [0, 10, 70], loop),
+                               Config(target_size=(3, 2)))
+    output = tmp_path / 'repeated.gif'
+    export_gif(result, output)
+    frames, delays, actual_loop = reopened_frames(output)
+    assert len(frames) == 3 and delays == [0, 10, 70] and actual_loop == loop
+    expected = np.asarray(result.frames[0])
+    for frame in frames:
+        np.testing.assert_array_equal(frame, expected)
+
+
+def test_gif_transparent_motion_does_not_leave_previous_frame(tmp_path):
+    from realpixelart.sequence import FrameSource
+    arrays = [np.zeros((3, 4, 4), np.uint8) for _ in range(3)]
+    for index, array in enumerate(arrays):
+        array[1, index] = (240, 60, 20, 255)
+    result = pixelize_sequence(FrameSource(arrays, [30, 60, 90], 2), Config(target_size=(4, 3)))
+    output = tmp_path / 'moving.gif'
+    export_gif(result, output)
+    decoded, delays, loop = reopened_frames(output)
+    assert delays == [30, 60, 90] and loop == 2
+    for frame, expected in zip(decoded, arrays):
+        np.testing.assert_array_equal(frame, expected)
+
+
+@pytest.mark.parametrize('disposal', [2, 3])
+def test_gif_input_composites_partial_frames_and_disposal(tmp_path, disposal):
+    from PIL import GifImagePlugin
+    palette = [0, 0, 0, 240, 60, 20, 20, 220, 60, 30, 60, 230] + [0] * 756
+    first = Image.fromarray(np.array([[1, 0, 0, 0], [0, 0, 0, 0]], np.uint8), 'P')
+    middle = Image.new('P', (1, 1), 2)
+    last = Image.new('P', (1, 1), 3)
+    for frame in (first, middle, last):
+        frame.putpalette(palette)
+    source = tmp_path / 'partial.gif'
+    header, _ = GifImagePlugin.getheader(first, info=dict(transparency=0, optimize=False))
+    with source.open('wb') as output:
+        output.writelines(header)
+        output.writelines(GifImagePlugin.getdata(first, duration=30, disposal=1, transparency=0))
+        output.writelines(GifImagePlugin.getdata(middle, offset=(1, 0), duration=40,
+                                                disposal=disposal, transparency=0))
+        output.writelines(GifImagePlugin.getdata(last, offset=(2, 0), duration=50,
+                                                disposal=1, transparency=0))
+        output.write(b';')
+    result = pixelize_sequence(source, Config(target_size=(4, 2)))
+    final = np.asarray(result.frames[2])
+    np.testing.assert_array_equal(final[0, 0], [240, 60, 20, 255])
+    np.testing.assert_array_equal(final[0, 1], [0, 0, 0, 0])
+    np.testing.assert_array_equal(final[0, 2], [30, 60, 230, 255])
+    output = tmp_path / 'restored.gif'
+    export_gif(result, output)
+    decoded, delays, _ = reopened_frames(output)
+    assert delays == [30, 40, 50]
+    for actual, expected in zip(decoded, result.frames):
+        np.testing.assert_array_equal(actual, expected)
+
+
+def test_load_frames_preserves_caller_image_and_normalizes_arrays(tmp_path):
+    source = animated_gif(tmp_path / 'source.gif')
+    with Image.open(source) as opened:
+        opened.seek(1)
+        frames = load_frames(opened)
+        assert opened.tell() == 1 and not opened.fp.closed
+        assert frames.frame_count == 3 and not frames.lazy
+        assert frames.frames[0].dtype == np.uint8
+    rgb = np.full((2, 3, 3), [25, 80, 230], np.uint8)
+    normalized = load_frames([rgb.astype(np.float32) / 255])
+    np.testing.assert_array_equal(normalized.frames[0][..., :3], rgb)
+    np.testing.assert_array_equal(normalized.frames[0][..., 3], 255)
+
+
+@pytest.mark.parametrize('options', [dict(), dict(colors=3), dict(colors=3, palette='MARD24'),
+                                    dict(no_semitransparent=True)])
+def test_single_frame_sequence_preserves_static_colour_stage(options):
+    image = fixed_size_tile_board(transparent=True)
+    config = Config(target_size=(8, 6), **options)
+    actual = pixelize_sequence([image], config)
+    expected = pixelize(image, config)
+    np.testing.assert_array_equal(actual.frames[0], expected.image.convert('RGBA'))
+    assert actual.grid == expected.grid
+
+
+def test_sequence_rejects_invalid_metadata_and_mixed_sizes():
+    from realpixelart.sequence import FrameSource
+    tiny = np.zeros((2, 2, 4), np.uint8)
+    for durations, loop in (([], 0), ([1.5], 0), ([-10], 0), ([10], -1), ([10], True)):
+        with pytest.raises(ValueError, match='durations|loop'):
+            pixelize_sequence(FrameSource([tiny], durations, loop))
+    with pytest.raises(ValueError, match='identical dimensions'):
+        load_frames([tiny, np.zeros((3, 2, 4), np.uint8)])
+    with pytest.raises(ValueError, match='single image'):
+        pixelize_sequence([tiny], Config(frame=0))
+
+
+def test_sequence_limits_precede_pixel_allocations(monkeypatch):
+    import realpixelart.sequence as module
+    tiny = Image.new('RGBA', (2, 2))
+    monkeypatch.setattr(module, 'load_image', lambda *_: pytest.fail('normalization ran before size check'))
+    with pytest.raises(ValueError, match='frames; the limit'):
+        load_frames([tiny] * (module.FRAME_LIMIT + 1))
+    monkeypatch.setattr(module, 'TOTAL_PIXEL_LIMIT', 3)
+    with pytest.raises(ValueError, match='pixels in total'):
+        load_frames([tiny])
+
+
+def test_sequence_restored_budget_precedes_all_frame_sampling(monkeypatch):
+    import realpixelart.sequence as module
+    image = np.full((2, 3, 4), 255, np.uint8)
+    monkeypatch.setattr(module, 'OUTPUT_PIXEL_LIMIT', 11)
+    monkeypatch.setattr(module, '_restore_frames', lambda *_: pytest.fail('sampling ran before output budget'))
+    with pytest.raises(ValueError, match='pixels in total'):
+        pixelize_sequence([image, image], Config(target_size=(3, 2)))
+
+
+def test_sequence_rejects_excess_pooled_colours_before_palette(monkeypatch):
+    import realpixelart.sequence as module
+    image = np.array([[[20, 40, 60, 255], [80, 100, 120, 255]]], np.uint8)
+    monkeypatch.setattr(module, 'POOLED_COLOR_LIMIT', 1)
+    monkeypatch.setattr(module, 'process_colors', lambda *_args, **_kwargs: pytest.fail('palette ran before colour budget'))
+    with pytest.raises(ValueError, match='pooled colours'):
+        pixelize_sequence([image], Config(target_size=(2, 1), colors=1))
+
+
+def test_gif_export_failure_preserves_existing_file_and_removes_temporary(tmp_path, monkeypatch):
+    import realpixelart.sequence as module
+    result = pixelize_sequence([Image.new('RGB', (3, 2), (30, 60, 90))], Config(target_size=(3, 2)))
+    output = tmp_path / 'existing.gif'
+    output.write_bytes(b'keep existing file')
+    monkeypatch.setattr(module, 'OUTPUT_BYTE_LIMIT', 10)
+    with pytest.raises(ValueError, match='exceeds'):
+        export_gif(result, output)
+    assert output.read_bytes() == b'keep existing file'
+    assert list(tmp_path.iterdir()) == [output]
+
+
+def test_gif_scaled_budget_and_timing_rejected_before_indexing(tmp_path, monkeypatch):
+    import realpixelart.sequence as module
+    result = pixelize_sequence([Image.new('RGB', (3, 2), 'red')], Config(target_size=(3, 2)))
+    monkeypatch.setattr(module, 'OUTPUT_PIXEL_LIMIT', 23)
+    monkeypatch.setattr(module, '_indexed_frames', lambda *_: pytest.fail('indexing ran before output budget'))
+    output = tmp_path / 'large.gif'
+    with pytest.raises(ValueError, match='pixels in total'):
+        export_gif(result, output, 2)
+    result.durations = [15]
+    with pytest.raises(ValueError, match='multiples of 10'):
+        export_gif(result, output)
+    assert not output.exists()
+
+
+def test_frame_selection_validates_static_images_and_direct_arguments():
+    image = Image.new('RGB', (2, 2), 'red')
+    for source in (image, np.asarray(image)):
+        with pytest.raises(ValueError, match='outside this image'):
+            load_image(source, frame=1)
+        for bad in (-1, True, 1.5, '0'):
+            with pytest.raises(ValueError, match='non-negative integer'):
+                load_image(source, frame=bad)
+
+
+def test_gif_palette_cap_is_explicit_and_static_colour_budget_is_unchanged():
+    image = np.array([[[20, 40, 60, 255], [80, 100, 120, 255]]], np.uint8)
+    result = pixelize_sequence([image], Config(target_size=(2, 1), colors=512))
+    assert any('255' in message and '512' in message for message in result.diagnostics['warnings'])
+    assert len(result.palette) <= 255 and Config(colors=512).colors == 512
+    result = pixelize_sequence([image], Config(target_size=(2, 1), colors=1))
+    assert not any('255' in message or 'set a fixed' in message for message in result.diagnostics['warnings'])
+
+
+@pytest.mark.parametrize('kind', ['path', 'image', 'stream'])
+def test_single_frame_gif_export_honours_static_exif_orientation(tmp_path, kind):
+    source = tmp_path / 'oriented.jpg'
+    pixels = np.random.default_rng(23).integers(0, 256, (9, 12, 3), dtype=np.uint8)
+    image = Image.fromarray(pixels)
+    exif = image.getexif()
+    exif[274] = 6
+    image.save(source, exif=exif, quality=95)
+    config = Config(target_size=(9, 12), colors=16)
+    expected = pixelize(source, config)
+    if kind == 'image':
+        with Image.open(source) as opened:
+            actual = pixelize_sequence(opened, config)
+            assert opened.tell() == 0
+    elif kind == 'stream':
+        actual = pixelize_sequence(io.BytesIO(source.read_bytes()), config)
+    else:
+        actual = pixelize_sequence(source, config)
+    assert actual.grid == expected.grid
+    np.testing.assert_array_equal(actual.frames[0], expected.image.convert('RGBA'))
