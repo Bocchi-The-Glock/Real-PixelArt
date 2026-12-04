@@ -61,7 +61,7 @@
             <label for="scale"><span data-i18n="exportScale">导出倍数</span><output id="scale-value" for="scale">1×</output></label>
             <div class="range-row"><span>1×</span><input id="scale" type="range" min="1" max="16" step="1" value="1"><span>16×</span></div>
           </div>
-          <div class="panel-actions"><button id="download" type="button" class="download-button" aria-disabled="true" disabled data-i18n="download">下载 PNG</button><a id="download-debug" class="secondary-download" data-i18n="debugZip" hidden>诊断 ZIP</a></div>
+          <div class="panel-actions"><button id="download" type="button" class="download-button" aria-disabled="true" disabled data-i18n="download">下载 PNG</button><button id="download-gif" type="button" class="download-button" aria-disabled="true" disabled data-i18n="downloadMultiGif">下载多图 GIF</button><a id="download-debug" class="secondary-download" data-i18n="debugZip" hidden>诊断 ZIP</a></div>
         </article>
       </div>
       <input id="file-input" type="file" accept="image/png,image/jpeg,image/webp,image/bmp,image/tiff,image/gif" multiple hidden>
@@ -105,7 +105,7 @@
             <label><span data-i18n="minSpacing">最小间距</span><input id="min-size" type="number" min="1" step="any" value="2"></label>
             <label><span data-i18n="maxSpacing">最大间距</span><input id="max-size" type="number" min="1" step="any" value="64"></label>
           </div>
-          <div class="check-settings"><label class="check"><input id="square" type="checkbox"><span data-i18n="square">强制正方形网格</span></label><label class="check"><input id="debug" type="checkbox" checked><span data-i18n="debug">生成处理过程</span></label></div>
+          <div class="check-settings"><label class="check"><input id="square" type="checkbox"><span data-i18n="square">强制正方形网格</span></label><label class="check"><input id="debug" type="checkbox"><span data-i18n="debug">生成处理过程</span></label></div>
           <label class="check"><input id="photo-mode" type="checkbox" checked><span data-i18n="photoMode">未识别网格时自动像素化</span></label></details>
         </fieldset>
       </form>
@@ -132,6 +132,18 @@
     </section>
     <details class="diagnostics" id="diagnostics" hidden><summary data-i18n="diagnostics">处理过程</summary><div id="diagnostic-tabs" class="diagnostic-tabs"></div><div class="diagnostic-preview"><img id="diagnostic-image" alt=""></div></details>
   </main>
+  <dialog id="gif-dialog" class="gif-dialog" aria-labelledby="gif-dialog-title" aria-describedby="gif-dialog-help">
+    <form id="gif-dialog-form">
+      <div class="gif-dialog-heading"><h2 id="gif-dialog-title" data-i18n="gifSelectTitle">选择 GIF 帧</h2><button id="gif-dialog-close" type="button" class="icon-button" data-i18n-aria="closeDialog" data-i18n-title="closeDialog">×</button></div>
+      <p id="gif-dialog-help" class="field-hint" data-i18n="gifSelectHelp">选择已生成的图片，按下方顺序播放。可用箭头调整顺序。</p>
+      <div class="gif-selection-toolbar"><span id="gif-selection-count" role="status" aria-live="polite"></span><div><button id="gif-select-all" class="text-button" type="button" data-i18n="selectAll">全选</button><button id="gif-select-none" class="text-button" type="button" data-i18n="selectNone">全不选</button></div></div>
+      <div id="gif-frame-list" class="gif-frame-list"></div>
+      <div class="gif-duration-setting"><label for="gif-duration" data-i18n="gifDuration">每帧时长</label><input id="gif-duration" type="number" min="10" max="60000" step="10" value="100" required><span data-i18n="milliseconds">毫秒</span></div>
+      <p class="field-hint" data-i18n="gifCanvasHelp">不同尺寸的图片居中补透明边，不拉伸；按当前导出倍数放大。</p>
+      <p class="field-hint" data-i18n="gifColorHelp">GIF 最多保留 255 种颜色，只支持全透明或不透明，并循环播放。</p>
+      <div class="gif-dialog-actions"><button id="gif-dialog-cancel" type="button" class="cancel-button" data-i18n="cancel">取消</button><button id="gif-dialog-confirm" type="submit" class="run-button" data-i18n="gifCreateDownload">生成并下载 GIF</button></div>
+    </form>
+  </dialog>
   <a id="github-link" class="github-fab" href="https://github.com/Bocchi-The-Glock/Real-PixelArt" target="_blank" rel="noopener noreferrer" data-i18n-aria="githubRepo" data-i18n-title="githubRepo" aria-label="访问 GitHub 仓库" title="访问 GitHub 仓库">
     <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path fill="currentColor" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82A7.65 7.65 0 0 1 8 3.86c.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/></svg>
     <span>GitHub</span>

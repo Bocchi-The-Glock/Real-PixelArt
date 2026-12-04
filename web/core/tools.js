@@ -4,6 +4,7 @@
  */
 import { validateScale } from './config.js';
 import { readGifMetadata } from './gif-metadata.js';
+import { readAnimationMetadata } from './animation-metadata.js';
 import { checkSequenceLimits } from './gif-limits.js';
 
 const text = new TextEncoder(), decoder = new TextDecoder();
@@ -275,8 +276,8 @@ function multiFrameError(format, frames) {
   return error;
 }
 
-function gifDecoderUnavailable() {
-  const error = new Error('Importing animated GIF frames needs ImageDecoder; use a current Chromium browser or Electron desktop build.');
+function animationDecoderUnavailable() {
+  const error = new Error('Importing GIF or animated WebP frames needs ImageDecoder; use a current Chromium browser or Electron desktop build.');
   error.code = 'gif_decoder_unavailable';
   return error;
 }
@@ -327,19 +328,19 @@ function bitmapPixels(bitmap) {
   return { width: bitmap.width, height: bitmap.height, data, has_alpha: hasAlpha };
 }
 
-/** Decode one composited frame of an animated GIF through the browser decoder. */
-async function decodeGifFrame(bytes, frameIndex, metadata) {
+/** Decode one composited frame using the container's actual MIME type. */
+async function decodeAnimationFrame(bytes, frameIndex, metadata, animation) {
   if (typeof ImageDecoder !== 'function') {
-    throw gifDecoderUnavailable();
+    throw animationDecoderUnavailable();
   }
   let codec, frame;
   try {
-    // ImageDecoder applies the GIF disposal rules, so the frame reached here is
+    // ImageDecoder applies disposal/blending rules, so the frame reached here is
     // what a player shows, including offset sub-rectangles.
-    codec = new ImageDecoder({ data: bytes, type: 'image/gif', preferAnimation: true, colorSpaceConversion: 'none' });
+    codec = new ImageDecoder({ data: bytes, type: animation.mime, preferAnimation: true, colorSpaceConversion: 'none' });
     ({ image: frame } = await codec.decode({ frameIndex, completeFramesOnly: true }));
-    if (frame.visibleRect.width !== (bytes[6] | bytes[7] << 8) || frame.visibleRect.height !== (bytes[8] | bytes[9] << 8)) {
-      throw new Error('Damaged GIF: decoder returned an incomplete composited frame');
+    if (frame.visibleRect.width !== animation.width || frame.visibleRect.height !== animation.height) {
+      throw new Error(`Damaged ${animation.format}: decoder returned an incomplete composited frame`);
     }
     const pixels = await framePixels(frame);
     if (pixels) return { ...pixels, metadata };
@@ -358,24 +359,24 @@ export async function decodeImage(input, frame = null) {
   if (PNG_SIGNATURE.every((value, i) => bytes[i] === value)) return decodePng(bytes);
   let metadata = { frames: 1, selected_frame: 0, selection: 'single image' }, mime;
   const header = decoder.decode(bytes.subarray(0, 12));
+  const animation = readAnimationMetadata(bytes);
+  if (animation) {
+    const { frameCount: frames, format } = animation;
+    if (frame !== null && (!Number.isInteger(frame) || frame < 0 || frame >= frames)) {
+      throw new RangeError(`frame ${frame} is outside this image; choose an integer from 0 to ${frames - 1}`);
+    }
+    if (frames > 1 && frame === null) throw multiFrameError(format, frames);
+    if (frames > 1 || format === 'WEBP') {
+      checkSequenceLimits(frames, animation.width, animation.height);
+      return decodeAnimationFrame(bytes, frame ?? 0,
+        { format, frames, selected_frame: frame ?? 0, selection: 'explicit frame' }, animation);
+    }
+  }
   if (bytes[0] === 255 && bytes[1] === 216) { ({ bytes, metadata } = selectJpeg(bytes)); mime = 'image/jpeg'; }
   else if (header.startsWith('GIF8')) {
-    const frames = readGifMetadata(bytes).frameCount;
-    if (frames === 0) throw new Error('Damaged GIF: no image frames found.');
-    if (frame !== null) {
-      if (!Number.isInteger(frame) || frame < 0 || frame >= frames) {
-        throw new RangeError(`frame ${frame} is outside this image; choose an integer from 0 to ${frames - 1}`);
-      }
-      if (frames > 1) {
-        return decodeGifFrame(bytes, frame,
-          { format: 'GIF', frames, selected_frame: frame, selection: 'explicit frame' });
-      }
-    }
-    if (frames > 1) throw multiFrameError('GIF', frames);
     metadata.format = 'GIF'; mime = 'image/gif';
   } else if (header.startsWith('RIFF') && header.endsWith('WEBP')) {
     const kind = decoder.decode(bytes.subarray(12, 16));
-    if (kind === 'VP8X' && (bytes[20] & 2)) throw new Error('Only single-frame static images are supported (animated WebP).');
     metadata.format = 'WEBP'; mime = 'image/webp';
     // Keep EXIF-bearing WebP on the browser's existing orientation path.
     const alpha = kind === 'VP8X' ? (bytes[20] & 16) && !(bytes[20] & 8) : kind === 'VP8L' && (bytes[24] & 16);
@@ -395,7 +396,7 @@ export function gifLoop(bytes) {
 }
 
 /**
- * Open an animated GIF for frame-at-a-time access.
+ * Open a GIF or animated WebP for frame-at-a-time access.
  *
  * Returns a provider rather than a frame list: the pipeline asks for the frames
  * it needs (a bounded sample for the lattice, then every frame for sampling) and
@@ -403,12 +404,14 @@ export function gifLoop(bytes) {
  * source and output budgets still apply. A still image is a one-frame provider,
  * so callers need no special case.
  *
- * GIF delays and loop metadata are read directly from the container.
+ * GIF delays and loop metadata are read directly from the container. WebP
+ * milliseconds are rounded to the closest GIF centisecond (positive delays
+ * remain at least 10 ms); sourceDurations retain the original values.
  */
 export async function openFrames(input, onFrame) {
   const bytes = input instanceof Uint8Array ? input : new Uint8Array(input);
-  const header = decoder.decode(bytes.subarray(0, 6));
-  if (!header.startsWith('GIF8')) {
+  const metadata = readAnimationMetadata(bytes);
+  if (!metadata) {
     const image = await decodeImage(bytes);
     checkSequenceLimits(1, image.width, image.height);
     return { frameCount: 1, durations: [0], loop: null, animated: false,
@@ -417,11 +420,15 @@ export async function openFrames(input, onFrame) {
         return image;
       }, close() {} };
   }
-  const metadata = readGifMetadata(bytes);
-  const { frameCount, width, height, durations, loop } = metadata;
+  const { frameCount, width, height, loop } = metadata;
+  let durations = metadata.durations;
+  if (metadata.format === 'WEBP') {
+    if (durations.some(delay => delay > 655350)) throw new Error('WebP frame delay exceeds the GIF limit of 655350 ms');
+    durations = durations.map(delay => delay === 0 ? 0 : Math.max(10, Math.round(delay / 10) * 10));
+  }
   checkSequenceLimits(frameCount, width, height);
   // A single-frame GIF still has meaningful delay and loop metadata.
-  if (frameCount === 1 && typeof ImageDecoder !== 'function') {
+  if (frameCount === 1 && metadata.format === 'GIF' && typeof ImageDecoder !== 'function') {
     const image = await decodeImage(bytes);
     return { ...metadata, animated: false, getFrame: async index => {
       if (index !== 0) throw new RangeError('frame index is outside this image');
@@ -429,17 +436,18 @@ export async function openFrames(input, onFrame) {
     }, close() {} };
   }
   if (typeof ImageDecoder !== 'function') {
-    throw gifDecoderUnavailable();
+    throw animationDecoderUnavailable();
   }
   let codec;
   try {
-    codec = new ImageDecoder({ data: bytes, type: 'image/gif', preferAnimation: true, colorSpaceConversion: 'none' });
+    codec = new ImageDecoder({ data: bytes, type: metadata.mime, preferAnimation: true, colorSpaceConversion: 'none' });
     await codec.tracks.ready;
-    if (codec.tracks.selectedTrack?.frameCount !== frameCount) throw new Error('Damaged GIF: decoder frame count differs from the container');
+    if (codec.tracks.selectedTrack?.frameCount !== frameCount) throw new Error(`Damaged ${metadata.format}: decoder frame count differs from the container`);
   } catch (error) { codec?.close(); throw error; }
   let closed = false;
   return {
     frameCount, durations, loop, animated: frameCount > 1, width, height,
+    format: metadata.format, sourceDurations: metadata.durations, sourceLoop: metadata.sourceLoop,
     async getFrame(index) {
       if (closed) throw new Error('animation decoder is closed');
       if (!Number.isInteger(index) || index < 0 || index >= frameCount) throw new RangeError('frame index is outside this image');
@@ -447,7 +455,7 @@ export async function openFrames(input, onFrame) {
       try {
         // Delay comes from the container: browsers can normalize short delays.
         if (image.visibleRect.width !== width || image.visibleRect.height !== height) {
-          throw new Error('Damaged GIF: decoder returned an incomplete composited frame');
+          throw new Error(`Damaged ${metadata.format}: decoder returned an incomplete composited frame`);
         }
         const pixels = await framePixels(image);
         if (pixels) return pixels;

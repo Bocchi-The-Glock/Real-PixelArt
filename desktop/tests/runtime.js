@@ -44,6 +44,10 @@ window.addEventListener('DOMContentLoaded', async () => {
 
     // Real upload, generation, export multiplier and both native download paths.
     await progress('testing upload and exports');
+    const debug = document.querySelector('#debug');
+    assert(!debug.checked, 'Process details must be disabled by default');
+    debug.checked = true;
+    debug.dispatchEvent(new Event('input', {bubbles: true}));
     const item = window.__SMOKE_CASES__[0], transfer = new DataTransfer();
     transfer.items.add(new File([bytes(item.input)], item.name, {type: 'image/png'}));
     const input = document.querySelector('#file-input');
@@ -102,6 +106,8 @@ window.addEventListener('DOMContentLoaded', async () => {
     gifTransfer.items.add(new File([bytes(window.__SMOKE_GIF__)], 'animation.gif', {type: 'image/gif'}));
     input.files = gifTransfer.files;
     input.dispatchEvent(new Event('change', {bubbles: true}));
+    await waitFor(() => !document.querySelector('#frame-row').hidden);
+    assert(document.querySelector('#frame').max === '3', 'GIF frame count must appear before generation');
     await waitFor(() => !document.querySelector('#run').disabled);
     document.querySelector('#run').click();
     await waitFor(() => !document.querySelector('#animation-row').hidden && !document.querySelector('#download').disabled);
@@ -113,7 +119,7 @@ window.addEventListener('DOMContentLoaded', async () => {
     animationScale.value = '2'; animationScale.dispatchEvent(new Event('change', {bubbles: true}));
     document.querySelector('#run').click();
     await waitFor(() => !document.querySelector('#download').disabled);
-    document.querySelector('#download').click();
+    document.querySelector('#download-gif').click();
     await waitFor(() => downloads.includes('animation.gif') && !links.at(-1).dataset.saving);
     assert(errors.length === 0, errors.join('\n'));
     await progress('exports complete');

@@ -147,6 +147,16 @@ function applyPalette(data, targets, mode) {
   return output;
 }
 
+/** Quantize already-restored, owned RGBA arrays without detecting a new grid.
+ * Arrays are updated in place; callers must not pass cached source pixels. */
+export function quantizeFrames(arrays, options = {}, libraries = {}) {
+  const config = configuration({ ...options, colors: options.colors ?? PALETTE_LIMIT });
+  const { rgb, weights } = pooledColours(arrays);
+  const palette = fitPalette(rgb, weights, config, libraries);
+  validatePalette(palette);
+  return { palette, arrays: arrays.map(data => applyPalette(data, palette, config.color_mode)) };
+}
+
 /**
  * Map restored frames onto one palette, producing GIF indices.
  * Index 0 is transparency, so palette entry i lands in index i + 1.

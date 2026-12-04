@@ -21,7 +21,7 @@ async function list(directory) {
   }
   return result.sort();
 }
-const files=['index.html','styles.css','app.js','batch.js','i18n.js','worker.js',...await list('core'),...await list('assets')].sort();
+const files=['index.html','styles.css','app.js','batch.js','gif-dialog.js','i18n.js','worker.js',...await list('core'),...await list('assets')].sort();
 const hashes={}, combined=createHash('sha256');
 let total=0;
 for(const name of files) {

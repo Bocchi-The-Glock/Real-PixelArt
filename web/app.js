@@ -1,6 +1,8 @@
 import { t, translate, setLanguage, language, preference } from './i18n.js';
 import { BatchQueue } from './batch.js';
 import { acceptFiles } from './core/batch.js';
+import { readAnimationMetadata } from './core/animation-metadata.js';
+import { GifDialog } from './gif-dialog.js';
 
 const $ = id => document.getElementById(id);
 let file = null, worker = null, busy = false, operation = '', generation = 0, defaults = null;
@@ -8,6 +10,9 @@ let engine = { state: 'idle', key: 'starting', detail: '' };
 let result = null, stale = false, urls = [], originalUrl = null, downloadUrl = null, previewUnavailable = false;
 let palettes = [], colorTimer = null, colorDirty = false;
 let frameCount = null; // Frames in the imported animation; null for a still image.
+let fileRevision = 0;
+const animationMetadata = new WeakMap();
+let gifDialog = null;
 let jobTimer = null;
 let batch = null, batchJob = null;
 const isBusy = () => busy || !!batch?.locked;
@@ -44,7 +49,10 @@ function renderState() {
       $('result-size').textContent = `${width} × ${height}` + (scale === 1 ? '' : ` (${width * scale} × ${height * scale})`);
     }
   } else $('result-size').textContent = '—';
-  $('download').textContent = t(result?.kind === 'animation' ? 'downloadGif' : 'download');
+  $('download').textContent = t('download');
+  $('download').title = t(result?.kind === 'animation' ? 'downloadFramePng' : 'download');
+  $('download-gif').disabled = isBusy() || !result || stale || colorDirty;
+  $('download-gif').setAttribute('aria-disabled', String($('download-gif').disabled));
   $('color-help').textContent = t(batch?.active ? 'batchSettingsHint' : animationEnabled() ? 'animationColorHelp' : 'colorHelp');
   renderFrame();
   renderPlayback();
@@ -132,6 +140,7 @@ function useFile(next, fromBatch = false) {
   if ((isBusy() && !fromBatch) || !next) return;
   if (next.size > 64 * 1024 * 1024) { setStatus('largeFile', 'error'); return; }
   file = next; generation++; clearResult(); previewUnavailable = false;
+  const revision = ++fileRevision;
   const animationScale = $('animation-scale').value;
   clearFrame();
   if (fromBatch) $('animation-scale').value = animationScale;
@@ -145,6 +154,32 @@ function useFile(next, fromBatch = false) {
   $('original-image').src = originalUrl; $('original-size').textContent = '—';
   refreshZoom();
   setStatus('ready');
+  inspectAnimation(next).then(metadata => {
+    for (const item of batch?.items || []) if (item.file === next) item.animation = metadata;
+    if (file !== next || revision !== fileRevision) return;
+    applyAnimationMetadata(metadata);
+  }).catch(error => {
+    if (file === next && revision === fileRevision && !isBusy()) setStatus('failed', 'error', { detail: error.message });
+  });
+}
+// Read only the header for ordinary images. Animation metadata is cached per
+// File, independently of worker jobs, and never keeps decoded frames in the UI.
+function inspectAnimation(source) {
+  if (!animationMetadata.has(source)) animationMetadata.set(source, (async () => {
+    const head = new Uint8Array(await source.slice(0, 30).arrayBuffer());
+    const text = new TextDecoder().decode(head);
+    if (!text.startsWith('GIF8') && !(text.startsWith('RIFF') && text.slice(8, 12) === 'WEBP')) return null;
+    return readAnimationMetadata(await source.arrayBuffer());
+  })());
+  return animationMetadata.get(source);
+}
+function applyAnimationMetadata(metadata) {
+  const count = metadata?.frameCount ?? null;
+  const newlyDetected = frameCount === null && count !== null;
+  frameCount = count;
+  if (newlyDetected) { $('frame').value = '1'; $('animation').checked = true; }
+  previews.original.animated = (count ?? 0) > 1;
+  visibility();
 }
 // Keep the animated image as the source and freeze only its visible preview.
 // A canvas avoids encoding another image or creating a second object URL.
@@ -310,15 +345,15 @@ function frameConfiguration() {
 function animationEnabled() { return !batch?.active && frameCount !== null && $('animation').checked; }
 function renderFrame() {
   const inBatch = !!batch?.active;
-  $('frame-row').hidden = inBatch || frameCount === null;
+  $('frame-row').hidden = frameCount === null;
   $('animation-row').hidden = inBatch ? !batch.hasGif : frameCount === null;
   $('animation').disabled = inBatch;
   if (inBatch) $('animation').checked = true;
   $('frame').max = frameCount === null ? '' : String(frameCount);
   $('frame-total').textContent = frameCount === null ? '' : t('frameOf', { count: frameCount });
-  // A whole-animation restore and a single-frame pick are mutually exclusive.
+  // In whole-animation mode this selector chooses only the PNG download frame.
   const animated = animationEnabled();
-  $('frame').disabled = animated;
+  $('frame').disabled = false;
   $('animation-scale').disabled = inBatch ? !batch.hasGif : !animated;
   // Mirror setBusy's rule for the PNG export control, plus the animation case.
   $('scale').disabled = !!batch?.locked || (!inBatch && (animated || result?.kind === 'animation')) || (busy && operation === 'export');
@@ -418,7 +453,11 @@ function reset() {
 }
 $('animation').onchange = () => { visibility(); invalidate(); };
 $('animation-scale').onchange = () => invalidate();
-$('settings').addEventListener('input', () => { visibility(); invalidate(); });
+$('settings').addEventListener('input', event => {
+  visibility();
+  if (event.target.id === 'frame' && (animationEnabled() || batch?.active)) return;
+  invalidate();
+});
 $('color-settings').onsubmit = event => { event.preventDefault(); scheduleColors(); };
 $('color-settings').addEventListener('input', scheduleColors);
 function scheduleColors() {
@@ -480,7 +519,7 @@ function showResult(data) {
 function showAnimation(data) {
   clearResult();
   const url = blobUrl(data.gif, 'image/gif');
-  result = { kind: 'animation', gifUrl: url, meta: data.meta };
+  result = { kind: 'animation', gif: data.gif, gifUrl: url, meta: data.meta };
   clearPlayback('original');
   if (originalUrl) URL.revokeObjectURL(originalUrl);
   originalUrl = URL.createObjectURL(file);
@@ -550,14 +589,15 @@ function getWorker() {
       if (data.type === 'export') {
         if (downloadUrl) URL.revokeObjectURL(downloadUrl);
         downloadUrl = URL.createObjectURL(new Blob([data.output], { type: 'image/png' }));
-        const link = document.createElement('a'); link.href = downloadUrl; link.download = result.meta.name;
+        const link = document.createElement('a'); link.href = downloadUrl;
+        link.download = result.kind === 'animation' ? result.meta.name.replace(/\.gif$/i, '.png') : result.meta.name;
         document.body.append(link); link.click(); link.remove(); setStatus('exported');
       }
       if (data.type === 'error') {
-        // A multi-frame image is never sampled silently: reveal the frame control
-        // and retry with frame 1, which the row makes visible.
+        // Metadata is normally discovered on upload. Keep the worker's explicit
+        // multi-frame response as a fallback for other animated containers.
         if (data.code === 'multi_frame' && Number.isInteger(data.frames) && data.frames > 1 && frameCount === null) {
-          frameCount = data.frames; $('frame').value = '1'; renderFrame();
+          frameCount = data.frames; $('frame').value = '1'; $('animation').checked = true; renderFrame();
           setBusy(false); $('settings').requestSubmit(); return;
         }
         if (data.code === 'memory') {
@@ -597,6 +637,7 @@ $('settings').onsubmit = async event => {
   invalidate(); setBusy(true, 'process'); setStatus('reading', 'busy');
   try {
     const bytes = await file.arrayBuffer(); if (id !== generation) return;
+    applyAnimationMetadata(readAnimationMetadata(bytes));
     if (frameCount !== null && $('animation').checked) {
       // Whole-animation restore: one lattice, one palette, GIF out.
       setStatus('decoding', 'busy');
@@ -613,15 +654,15 @@ $('settings').onsubmit = async event => {
 };
 $('download').onclick = () => {
   if (!result || stale || isBusy() || colorDirty) return;
-  if (batch.active) { batch.downloadOne(batch.selected); return; }
   if (result.kind === 'animation') {
-    // The GIF is already encoded; hand the blob to the download path.
-    const link = document.createElement('a');
-    link.href = result.gifUrl; link.download = result.meta.name;
-    document.body.append(link); link.click(); link.remove();
-    setStatus('gifExported');
+    if (!$('frame').reportValidity()) return;
+    const bytes = result.gif.slice(0), id = ++generation;
+    const frame = Math.max(0, Math.min(result.meta.frames - 1, Number($('frame').value) - 1));
+    setBusy(true, 'export'); setStatus('exporting', 'busy');
+    getWorker().postMessage({ type: 'export-frame', id, bytes, frame, scale: 1 }, [bytes]);
     return;
   }
+  if (batch.active) { batch.downloadOne(batch.selected); return; }
   const bytes = result.native.slice(0), id = ++generation;
   setBusy(true, 'export'); setStatus('exporting', 'busy');
   getWorker().postMessage({ type: 'export', id, bytes, scale: Number($('scale').value) }, [bytes]);
@@ -644,6 +685,7 @@ $('original-stage').onkeydown = event => {
 };
 $('file-input').onchange = () => { useFiles($('file-input').files); $('file-input').value = ''; };
 function clearFile() {
+  fileRevision++;
   file = null; generation++; clearResult(); clearFrame(); if (originalUrl) URL.revokeObjectURL(originalUrl); originalUrl = null; previewUnavailable = false;
   clearPlayback('original');
   $('file-input').value = ''; $('clear-file').hidden = true; $('original-image').hidden = true; $('original-image').removeAttribute('src');
@@ -673,7 +715,7 @@ function finishBatchJob(data, error = null) {
 }
 function requestBatchWorker(type, payload, transfers) {
   const id = ++generation;
-  setBusy(true, type === 'export' ? 'export' : 'process');
+  setBusy(true, ['export', 'compose-gif'].includes(type) ? 'export' : 'process');
   return new Promise((resolve, reject) => {
     batchJob = { resolve, reject };
     try { getWorker().postMessage({ type, id, ...payload }, transfers); }
@@ -700,8 +742,9 @@ batch = new BatchQueue({
     setBusy(true, 'process'); setStatus('reading', 'busy');
     const id = generation, bytes = await input.arrayBuffer();
     if (id !== generation) throw new DOMException('Cancelled', 'AbortError');
-    const header = new Uint8Array(bytes, 0, Math.min(6, bytes.byteLength));
-    const gif = [71, 73, 70, 56].every((value, index) => header[index] === value) && [55, 57].includes(header[4]) && header[5] === 97;
+    const metadata = readAnimationMetadata(bytes);
+    applyAnimationMetadata(metadata);
+    const gif = metadata !== null;
     const request = { name: input.name, config: { ...settings.config, frame: null }, debug: settings.debug };
     if (gif) request.scale = settings.animationScale;
     else {
@@ -724,6 +767,36 @@ batch = new BatchQueue({
       meta: { ...data.meta, config: settings.config, color_processing: colored.meta.color_processing } };
   },
 });
+gifDialog = new GifDialog();
+$('download-gif').onclick = async () => {
+  if (isBusy() || !result || stale || colorDirty) return;
+  if (result.kind === 'animation') {
+    const link = document.createElement('a'); link.href = result.gifUrl; link.download = result.meta.name;
+    document.body.append(link); link.click(); link.remove(); setStatus('gifExported');
+    return;
+  }
+  // GIF composition consumes the final restored PNGs, never the uploaded
+  // originals, so choosing frames cannot change their grid or sampling.
+  const data = batch.active ? batch.completed.filter(item => item.data.type === 'result').map(item => item.data) : [result];
+  const items = data.map(item => ({ name: item.meta.name, bytes: item.native,
+    width: item.meta.grid.output_size[0], height: item.meta.grid.output_size[1] }));
+  if (!items.length) return;
+  const revision = generation;
+  try {
+    const chosen = items.length === 1 ? { items, duration: 100 } : await gifDialog.choose(items);
+    if (!chosen || revision !== generation || isBusy() || stale || colorDirty) return;
+    const images = chosen.items.map(item => item.bytes.slice(0));
+    setStatus('composingGif', 'busy');
+    const data = await requestBatchWorker('compose-gif', { images, duration: chosen.duration, scale: Number($('scale').value) }, images);
+    if (downloadUrl) URL.revokeObjectURL(downloadUrl);
+    downloadUrl = URL.createObjectURL(new Blob([data.gif], { type: 'image/gif' }));
+    const link = document.createElement('a'); link.href = downloadUrl;
+    link.download = items.length === 1 ? items[0].name.replace(/\.png$/i, '.gif') : 'RealPixelArt.gif';
+    document.body.append(link); link.click(); link.remove(); setStatus('gifExported');
+  } catch (error) {
+    if (error.name !== 'AbortError') setStatus('failed', 'error', { detail: error.message });
+  }
+};
 translate(); renderState(); setBusy(false);
 if (location.protocol === 'file:') setStatus('httpRequired', 'error');
 else {

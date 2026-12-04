@@ -5,6 +5,7 @@ import { openFrames, decodeImage, decodePng, encodePng } from './core/tools.js';
 import { configuration, validateScale } from './core/config.js';
 import { anchorSampleIndices, indexFrames, pixelizeSequence } from './core/sequence.js';
 import { encodeGif } from './core/gif-encode.js';
+import { composeGif } from './core/gif-compose.js';
 import { drawDiagnostics, diagnosticFiles, diagnosticZip, recolorDiagnostics, runtime } from './core/diagnostics.js';
 
 let bootPromise, busy = false;
@@ -35,6 +36,18 @@ self.onmessage = async ({data}) => {
     if(data.type==='export') {
       const output=buffer(await encodePng(await decodePng(data.bytes),validateScale(data.scale)));
       self.postMessage({type:'export',id:data.id,output},[output]); return;
+    }
+    if(data.type==='export-frame') {
+      const image=await decodeImage(data.bytes,data.frame);
+      const output=buffer(await encodePng(image,validateScale(data.scale??1)));
+      self.postMessage({type:'export',id:data.id,output},[output]); return;
+    }
+    if(data.type==='compose-gif') {
+      const composed=await composeGif(data.images,{duration:data.duration??100,scale:data.scale??1},(done,total)=>{
+        self.postMessage({type:'progress',key:'frames',id:data.id,done,total});
+      });
+      const gif=buffer(composed.gif);
+      self.postMessage({type:'composed-gif',id:data.id,gif,meta:composed.meta},[gif]); return;
     }
     if(data.type==='recolor') {
       progress('coloring',data.id);
@@ -72,6 +85,10 @@ self.onmessage = async ({data}) => {
           width:result.frames[0].width*scale,height:result.frames[0].height*scale,scale,
           grid:result.grid,confidence:result.confidence,colors:result.palette.length,
           bytes:gif.length,durations:result.durations,loop:result.loop,
+          input:{format:opened.format??null,source_size:[opened.width,opened.height],
+            source_durations:opened.sourceDurations??opened.durations,
+            source_loop:opened.sourceLoop??opened.loop,
+            timing_rounded:(opened.sourceDurations??opened.durations).some((delay,index)=>delay!==result.durations[index])},
           duration_ms:result.durations.reduce((sum,delay)=>sum+delay,0),anchor:result.anchor,
           timings:result.timings,warnings:result.diagnostics.warnings,
           color_processing:{applied:true,output_colors:result.palette.length},

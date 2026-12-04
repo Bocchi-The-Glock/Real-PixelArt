@@ -201,7 +201,7 @@ try {
   assert.deepEqual(pageErrors, []);
   checks.push('cancellation retains completed results; resume processes only remaining files; all object URLs released on clear');
 
-  // Process details are enabled by default. A batch archive must retain each
+  // Process details are opt-in. A batch archive must retain each
   // PNG's own diagnostics, not just the currently previewed item's ZIP.
   await page.check('#debug');
   await page.setInputFiles('#file-input', [image('debug-a.png'), image('debug-b.png')]);
@@ -227,7 +227,7 @@ try {
   await page.click('#batch-clear');
   assert.equal(await page.evaluate(() => liveURLs.size), 0);
   assert.deepEqual(pageErrors, []);
-  checks.push('default process details: two per-image diagnostic ZIPs include valid grid/FFT/edges PNGs and score metadata');
+  checks.push('opt-in process details: two per-image diagnostic ZIPs include valid grid/FFT/edges PNGs and score metadata');
   console.log(JSON.stringify({ pass: true, checks, screenshots: output }, null, 2));
 } finally {
   if (browser) await browser.close();

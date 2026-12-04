@@ -26,7 +26,7 @@ export class BatchQueue {
     $('batch-download').onclick = () => this.downloadAll();
   }
   get locked() { return this.running || this.packing; }
-  get hasGif() { return this.items.some(item => /\.gif$/i.test(item.file.name) || item.file.type === 'image/gif' || item.data?.type === 'animation'); }
+  get hasGif() { return this.items.some(item => item.animation || /\.gif$/i.test(item.file.name) || item.file.type === 'image/gif' || item.data?.type === 'animation'); }
   get completed() { return this.items.filter(item => item.state === 'done'); }
   get current() { return Math.max(1, this.items.findIndex(item => item.state === 'running') + 1); }
 

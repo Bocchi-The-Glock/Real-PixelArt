@@ -182,6 +182,30 @@ input[type="range"] { flex: 1; min-width: 0; margin: 0; accent-color: var(--acce
 .diagnostic-tabs button.active { background: var(--soft); border-color: var(--accent); }
 .diagnostic-preview { overflow: auto; max-height: 650px; background: #20232b; border-radius: 6px; }
 .diagnostic-preview img { width: 100%; height: auto; display: block; image-rendering: pixelated; }
+.gif-dialog { width: min(720px, calc(100vw - 32px)); max-height: calc(100dvh - 32px); padding: 22px; overflow: auto; border: 1px solid var(--line); border-radius: 12px; color: var(--text); background: var(--surface); box-shadow: 0 18px 70px #0004; }
+.gif-dialog::backdrop { background: #0008; }
+.gif-dialog-heading, .gif-selection-toolbar, .gif-duration-setting, .gif-dialog-actions { display: flex; align-items: center; gap: 12px; }
+.gif-dialog-heading, .gif-selection-toolbar { justify-content: space-between; }
+.gif-dialog-heading h2 { margin: 0; font-size: 17px; font-weight: 600; }
+.gif-dialog .field-hint { line-height: 1.6; margin: 10px 0; }
+.gif-selection-toolbar { margin: 16px 0 10px; font-size: 12px; color: var(--muted); flex-wrap: wrap; }
+.gif-selection-toolbar > div { display: flex; gap: 14px; }
+.gif-frame-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(130px, 1fr)); gap: 10px; max-height: min(430px, 48dvh); padding: 3px; overflow-y: auto; overscroll-behavior: contain; }
+.gif-frame-card { min-width: 0; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; background: var(--surface); }
+.gif-frame-card[data-selected="true"] { border-color: var(--accent); background: var(--soft); }
+.gif-frame-choice { position: relative; display: block; cursor: pointer; }
+.gif-frame-choice input { position: absolute; top: 8px; left: 8px; z-index: 1; margin: 0; width: 16px; height: 16px; accent-color: var(--accent); }
+.gif-frame-thumbnail { display: block; width: 100%; height: 112px; padding: 10px; object-fit: contain; image-rendering: pixelated; background-color: var(--checker-a); background-image: conic-gradient(var(--checker-b) 25%, transparent 0 50%, var(--checker-b) 0 75%, transparent 0); background-size: 16px 16px; }
+.gif-frame-name { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 8px 8px 3px; font-size: 12px; }
+.gif-frame-size { display: block; padding: 0 8px 8px; font-size: 11px; color: var(--muted); }
+.gif-frame-order { display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 6px 8px; border-top: 1px solid var(--line); font-size: 11px; }
+.gif-frame-order > div { display: flex; gap: 4px; }
+.gif-frame-order button { width: 28px; height: 28px; padding: 0; border: 1px solid var(--line); border-radius: 5px; background: var(--surface); }
+.gif-duration-setting { flex-wrap: wrap; margin-top: 18px; font-size: 13px; }
+.gif-duration-setting input { width: 100px; min-width: 0; padding: 6px 8px; border: 1px solid var(--line); border-radius: 5px; color: var(--text); background: var(--surface); }
+.gif-duration-setting > span { color: var(--muted); }
+.gif-dialog-actions { justify-content: flex-end; flex-wrap: wrap; margin-top: 18px; }
+#download-gif { white-space: normal; max-width: 100%; padding-block: 7px; text-align: center; }
 @keyframes spin { to { transform: rotate(360deg); } }
 @media (max-width: 1050px) {
   main { grid-template-columns: 220px minmax(0, 1fr); column-gap: 12px; padding-inline: 14px; }
@@ -229,5 +253,8 @@ input[type="range"] { flex: 1; min-width: 0; margin: 0; accent-color: var(--acce
   .batch-actions { gap: 6px; }
   .batch-actions button, .batch-item-download, .batch-item-remove { padding-inline: 8px; font-size: 11px; }
   .batch-item { gap: 6px; padding-inline: 6px; }
+  .gif-dialog { width: calc(100vw - 20px); max-height: calc(100dvh - 20px); padding: 14px; }
+  .gif-frame-list { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+  .gif-dialog-actions .run-button { width: auto; padding: 8px 12px; white-space: normal; }
 }
 @media (prefers-reduced-motion: reduce) { * { animation: none !important; } }
