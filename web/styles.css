@@ -67,6 +67,7 @@ main > .diagnostics { grid-column: 2; min-width: 0; }
 .white .placeholder, .dark .placeholder { color: inherit; }
 .placeholder strong { font-size: 13px; font-weight: 500; }
 .upload-icon { font-size: 32px; font-weight: 300; }
+.upload-hint { margin: 0; padding: 0 16px; text-align: center; font-size: 11px; line-height: 1.6; color: var(--muted); }
 .panel-footer { min-height: 40px; padding: 8px 16px; display: flex; align-items: center; justify-content: space-between; gap: 8px; border-top: 1px solid var(--line); font-size: 12px; color: var(--muted); }
 .panel-footer > span:first-child { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .panel-footer > div { display: flex; gap: 12px; flex-shrink: 0; }
@@ -83,6 +84,29 @@ main > .diagnostics { grid-column: 2; min-width: 0; }
 .result-summary > div { display: flex; align-items: baseline; gap: 8px; }
 .result-summary span { color: var(--muted); }
 .result-summary strong { font-size: 13px; font-weight: 550; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.batch-panel { margin-top: 16px; padding: 16px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); }
+.batch-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.batch-heading h2 { margin: 0; font-size: 13px; font-weight: 600; }
+#batch-summary { margin: 5px 0 0; color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+.batch-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.batch-actions button, .batch-item-download, .batch-item-remove { min-height: 32px; padding: 5px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); color: var(--muted); font-size: 12px; }
+.batch-actions .download-button { background: var(--soft); color: var(--accent); }
+.batch-actions button:hover:not(:disabled), .batch-item-download:hover:not(:disabled), .batch-item-remove:hover:not(:disabled) { background: var(--soft); color: var(--accent); }
+#batch-help { line-height: 1.6; }
+#batch-progress { display: block; width: 100%; height: 5px; margin: 12px 0; border: 0; border-radius: 3px; background: var(--line); accent-color: var(--accent); overflow: hidden; }
+#batch-progress::-webkit-progress-bar { background: var(--line); }
+#batch-progress::-webkit-progress-value { background: var(--accent); }
+#batch-progress::-moz-progress-bar { background: var(--accent); }
+.batch-list { display: grid; gap: 6px; max-height: 300px; overflow-y: auto; overscroll-behavior: contain; list-style: none; padding: 0; margin: 0; }
+.batch-item { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 5px 8px; border: 1px solid var(--line); border-radius: 6px; }
+.batch-item[aria-current="true"], .batch-item:has(.batch-select[aria-current="true"]) { border-color: var(--accent); background: var(--soft); }
+.batch-select { display: flex; flex: 1; flex-wrap: wrap; align-items: center; gap: 4px 12px; min-width: 0; padding: 6px 0; border: 0; background: transparent; text-align: left; color: var(--text); font-size: 12px; }
+.batch-select strong, .batch-name { flex: 1 1 100%; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
+.batch-select span, .batch-select small { min-width: 0; overflow-wrap: anywhere; color: var(--muted); font-size: 11px; }
+.batch-item[data-state="done"] .batch-status { color: var(--accent); }
+.batch-item[data-state="error"] .batch-status, .batch-item[data-state="failed"] .batch-status { color: var(--error); }
+.batch-item[data-state="running"] .batch-status { color: var(--accent); }
+.batch-item-download, .batch-item-remove { flex-shrink: 0; }
 .controls { grid-column: 1; grid-row: 1 / span 4; background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 17px 16px; min-width: 0; }
 fieldset { padding: 0; border: 0; margin: 0; min-width: 0; }
 .color-settings { border-top: 1px solid var(--line); margin-top: 18px; padding-top: 18px; }
@@ -98,8 +122,8 @@ select, input[type="number"] { width: 100%; height: 36px; margin-top: 7px; borde
 .fixed-size-setting { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 8px; }
 .fixed-size-setting .check { gap: 6px; white-space: nowrap; }
 /* Animation controls appear only for a multi-frame import; they share a row. */
-.animation-setting { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 8px; }
-.animation-setting .check { gap: 6px; white-space: nowrap; }
+.animation-setting { display: grid; grid-template-columns: minmax(0, 1fr) 68px; align-items: center; gap: 8px; }
+.animation-setting .check { gap: 6px; white-space: normal; min-width: 0; }
 /* The guidance lines sit under both controls, spanning the row. */
 .animation-setting .field-hint { grid-column: 1 / -1; margin: 0; }
 .paused-preview { position: absolute; top: 0; left: 0; image-rendering: pixelated; pointer-events: none; }
@@ -193,11 +217,17 @@ input[type="range"] { flex: 1; min-width: 0; margin: 0; accent-color: var(--acce
   .panel-actions { padding: 4px 9px 10px; gap: 6px; }
   .run-button, .upload-button, .download-button, .secondary-download, .cancel-button { padding: 0 10px; font-size: 12px; }
   .run-button, .upload-button { width: min(80px, calc((100% - 6px) / 2)); min-width: 0; padding-inline: 2px; }
+  .panel-actions .run-button { width: auto; max-width: 100%; padding: 6px 10px; white-space: normal; }
   .zoom-controls { top: 5px; right: 5px; max-width: calc(100% - 10px); flex-wrap: wrap; justify-content: flex-end; gap: 1px; padding: 2px; }
   .zoom-controls output { min-width: 35px; font-size: 10px; }
   .zoom-controls .text-button { font-size: 10px; }
   .zoom-step { width: 20px; }
   .export-settings { padding: 10px 9px 0; }
   .range-row { gap: 6px; }
+  .upload-hint { padding-inline: 9px; font-size: 10px; }
+  .batch-panel { padding: 12px; }
+  .batch-actions { gap: 6px; }
+  .batch-actions button, .batch-item-download, .batch-item-remove { padding-inline: 8px; font-size: 11px; }
+  .batch-item { gap: 6px; padding-inline: 6px; }
 }
 @media (prefers-reduced-motion: reduce) { * { animation: none !important; } }

@@ -4,6 +4,20 @@ The Python API and browser engine implement the same stages. The website and
 Tauri and Electron apps share the JavaScript engine; neither ships a Python interpreter.
 Start at `pipeline.pixelize()` (Python) or `core/pipeline.js` (JavaScript).
 
+Browser batch orchestration lives in `web/batch.js`; file limits, safe names and
+ZIP packaging are in `web/core/batch.js`. `app.js` adapts the queue to the existing
+worker protocol. Each file still calls the same static or animation pipeline,
+serially. PNG color-only changes call `recolor` with cached native pixels. Keep
+queue locks and cancellation separate from the single-image busy state, and
+retain download URLs until the desktop adapter has had time to read them.
+
+`node --test web/tests/batch*.test.js` checks the queue and archives. The optional
+real-browser check is `node scripts/check_batch_ui.mjs`; install Playwright as a
+development tool or set `PLAYWRIGHT_MODULE` to its `index.mjs` path. It uses Chrome
+by default (`BROWSER_CHANNEL` overrides this), starts a temporary localhost
+server, and saves screenshots under `build/batch-ui/`. No browser-test dependency
+is shipped with the website.
+
 ## Functional modules
 
 | File | Responsibility | Main entry points |

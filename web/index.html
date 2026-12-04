@@ -35,7 +35,7 @@
           <div class="panel-heading"><h1 data-i18n="original">原图</h1><span id="original-size">—</span></div>
           <div class="image-viewport">
           <div class="image-stage checker" id="original-stage" role="button" tabindex="0" data-i18n-aria="choose" aria-disabled="false" data-i18n-title="replace">
-            <div class="placeholder" id="original-placeholder"><span class="upload-icon" aria-hidden="true">＋</span><strong data-i18n="choose">点击或拖入图片</strong></div>
+            <div class="placeholder" id="original-placeholder"><span class="upload-icon" aria-hidden="true">＋</span><strong data-i18n="choose">点击或拖入图片</strong><span data-i18n="uploadHint">支持普通图片、GIF，可一次选择多张</span></div>
             <img id="original-image" data-i18n-alt="original" draggable="false" hidden>
           </div>
           <div class="zoom-controls" id="original-zoom-controls" hidden>
@@ -45,6 +45,7 @@
           </div>
           <div class="panel-footer"><span id="original-label">未选择图片</span><div><button id="sample" type="button" class="text-button" data-i18n="sample">示例</button><button id="clear-file" type="button" class="text-button" data-i18n="remove" hidden>移除</button></div></div>
           <div class="status-strip" role="status" aria-live="polite"><span class="status-icon" id="status-icon" aria-hidden="true">○</span><span id="status">请选择图片。</span></div>
+          <p class="upload-hint" data-i18n="uploadHint">支持普通图片、GIF，可一次选择多张</p>
           <div class="panel-actions"><button class="upload-button" id="upload" type="button" data-i18n="upload">上传图片</button><button class="run-button" id="run" type="submit" form="settings" disabled>生成</button><button class="cancel-button" id="cancel" type="button" data-i18n="cancel" hidden>取消</button></div>
         </article>
         <article class="preview-panel result-panel">
@@ -63,13 +64,22 @@
           <div class="panel-actions"><button id="download" type="button" class="download-button" aria-disabled="true" disabled data-i18n="download">下载 PNG</button><a id="download-debug" class="secondary-download" data-i18n="debugZip" hidden>诊断 ZIP</a></div>
         </article>
       </div>
-      <input id="file-input" type="file" accept="image/png,image/jpeg,image/webp,image/bmp,image/tiff,image/gif" hidden>
+      <input id="file-input" type="file" accept="image/png,image/jpeg,image/webp,image/bmp,image/tiff,image/gif" multiple hidden>
       <div class="result-summary" id="result-summary" hidden>
         <div><span data-i18n="nativeGrid">原生网格</span><strong id="metric-grid">—</strong></div>
         <div><span data-i18n="spacing">源图格距</span><strong id="metric-spacing">—</strong></div>
         <div><span data-i18n="confidence" data-i18n-title="confidenceHelp">启发式置信分数</span><strong id="metric-confidence">—</strong></div>
         <div><span data-i18n="time">处理耗时</span><strong id="metric-time">—</strong></div>
       </div>
+      <section id="batch-panel" class="batch-panel" aria-labelledby="batch-title" hidden>
+        <div class="batch-heading">
+          <div><h2 id="batch-title" data-i18n="batchTitle">批量处理</h2><p id="batch-summary" role="status" aria-live="polite"></p></div>
+          <div class="batch-actions"><button id="batch-add" type="button" data-i18n="batchAdd">继续添加</button><button id="batch-clear" type="button" data-i18n="batchClear">清空列表</button><button id="batch-download" type="button" class="download-button" data-i18n="batchDownload" disabled>下载全部 ZIP</button></div>
+        </div>
+        <p id="batch-help" class="field-hint" data-i18n="batchHelp">使用同一组设置逐张处理，GIF 保留动画。点击列表中的图片可查看结果。</p>
+        <progress id="batch-progress" max="1" value="0" data-i18n-aria="batchTitle"></progress>
+        <ul id="batch-list" class="batch-list" data-i18n-aria="batchTitle"></ul>
+      </section>
     </section>
     <section class="controls" data-i18n-aria="parameters">
       <form id="settings">

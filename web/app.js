@@ -1,4 +1,6 @@
 import { t, translate, setLanguage, language, preference } from './i18n.js';
+import { BatchQueue } from './batch.js';
+import { acceptFiles } from './core/batch.js';
 
 const $ = id => document.getElementById(id);
 let file = null, worker = null, busy = false, operation = '', generation = 0, defaults = null;
@@ -7,6 +9,8 @@ let result = null, stale = false, urls = [], originalUrl = null, downloadUrl = n
 let palettes = [], colorTimer = null, colorDirty = false;
 let frameCount = null; // Frames in the imported animation; null for a still image.
 let jobTimer = null;
+let batch = null, batchJob = null;
+const isBusy = () => busy || !!batch?.locked;
 const previews = { original: { animated: false, paused: false, canvas: null }, result: { animated: false, paused: false, canvas: null } };
 let colorCount = null, colorMaximum = 512, colorRevision = 0, pendingColorRevision = 0;
 const colorMinimumStop = 200; // Short, distinct stops for Unlimited and 2.
@@ -25,7 +29,10 @@ function renderTheme() {
   $('language-label').textContent = language === 'zh' ? 'EN' : '中';
 }
 function renderState() {
-  $('run').textContent = t(busy && operation === 'process' ? 'generating' : 'generate');
+  $('run').textContent = batch?.active
+    ? t(batch.running ? 'batchGenerating' : batch.completed.length && batch.completed.length < batch.items.length ? 'batchResume' : 'batchGenerate',
+      { current: batch.current, total: batch.items.length })
+    : t(busy && operation === 'process' ? 'generating' : 'generate');
   $('original-label').textContent = file?.name || t('noFile');
   $('original-placeholder').querySelector('strong').textContent = t(previewUnavailable ? 'previewLater' : 'choose');
   $('scale-value').textContent = `${$('scale').value}×`;
@@ -38,7 +45,7 @@ function renderState() {
     }
   } else $('result-size').textContent = '—';
   $('download').textContent = t(result?.kind === 'animation' ? 'downloadGif' : 'download');
-  $('color-help').textContent = t(animationEnabled() ? 'animationColorHelp' : 'colorHelp');
+  $('color-help').textContent = t(batch?.active ? 'batchSettingsHint' : animationEnabled() ? 'animationColorHelp' : 'colorHelp');
   renderFrame();
   renderPlayback();
   renderColorLimit();
@@ -66,6 +73,7 @@ function renderState() {
   $('color-summary').textContent = colorInfo?.applied ? t('colorCount', {
     count: colorInfo.output_colors, seconds: (result.colorSeconds ?? result.meta.timings.palette).toFixed(2) }) : '';
   renderTheme();
+  batch?.render();
 }
 function setStatus(key, kind = '', values = {}) {
   status = { key, kind, values };
@@ -80,25 +88,28 @@ function setBusy(value, kind = '') {
       if (!busy || id !== generation) return;
       generation++; worker?.terminate(); worker = null;
       engine = { state: 'idle', key: 'starting', detail: '' };
+      if (batchJob) { finishBatchJob(null, new Error(t('processingTimeout'))); return; }
       setBusy(false); setStatus('processingTimeout', 'error');
     }, 300000);
   }
-  $('settings-fields').disabled = value;
-  $('color-fields').disabled = value && kind !== 'recolor';
-  $('run').disabled = value || !file || !defaults;
-  $('upload').disabled = value;
-  $('original-stage').setAttribute('aria-disabled', String(value));
+  const locked = isBusy();
+  $('settings-fields').disabled = locked;
+  $('color-fields').disabled = locked && kind !== 'recolor';
+  $('run').disabled = locked || !file || !defaults;
+  $('upload').disabled = locked;
+  $('original-stage').setAttribute('aria-disabled', String(locked));
   $('original-stage').classList.remove('dragover');
-  $('sample').disabled = value; $('clear-file').disabled = value;
-  $('cancel').hidden = !value;
-  $('scale').disabled = value && kind === 'export';
-  $('download').disabled = value || !result || stale || colorDirty;
+  $('sample').disabled = locked; $('clear-file').disabled = locked;
+  $('cancel').hidden = !locked;
+  $('scale').disabled = batch?.locked || (value && kind === 'export');
+  $('download').disabled = locked || !result || stale || colorDirty;
   $('download').setAttribute('aria-disabled', String($('download').disabled));
-  $('download-debug').hidden = !result?.meta.debug || stale || colorDirty || value;
+  $('download-debug').hidden = !result?.meta.debug || stale || colorDirty || locked;
   renderState();
 }
-function invalidate() {
+function invalidate(options) {
   clearTimeout(colorTimer);
+  batch?.invalidate(options);
   if (!result) return;
   stale = true; $('download-debug').hidden = true; $('diagnostics').hidden = true;
   setBusy(false); setStatus('staleStatus');
@@ -117,10 +128,13 @@ function clearResult() {
   Object.assign(views.result, { factor: null, x: 0, y: 0 }); refreshZoom();
   setBusy(false);
 }
-async function useFile(next) {
-  if (busy || !next) return;
+function useFile(next, fromBatch = false) {
+  if ((isBusy() && !fromBatch) || !next) return;
   if (next.size > 64 * 1024 * 1024) { setStatus('largeFile', 'error'); return; }
-  file = next; generation++; clearResult(); previewUnavailable = false; clearFrame();
+  file = next; generation++; clearResult(); previewUnavailable = false;
+  const animationScale = $('animation-scale').value;
+  clearFrame();
+  if (fromBatch) $('animation-scale').value = animationScale;
   clearPlayback('original');
   previews.original.animated = next.type === 'image/gif' || /\.gif$/i.test(next.name);
   Object.assign(views.original, { factor: null, x: 0, y: 0 });
@@ -288,22 +302,26 @@ function renderColorLimit() {
 }
 // The frame control is 1-based for the reader and 0-based on the wire.
 function frameConfiguration() {
+  if (batch?.active) return null;
   if (frameCount === null) return null;
   const value = Math.round(Number($('frame').valueAsNumber));
   return Math.min(frameCount, Math.max(1, Number.isFinite(value) ? value : 1)) - 1;
 }
-function animationEnabled() { return frameCount !== null && $('animation').checked; }
+function animationEnabled() { return !batch?.active && frameCount !== null && $('animation').checked; }
 function renderFrame() {
-  $('frame-row').hidden = frameCount === null;
-  $('animation-row').hidden = frameCount === null;
+  const inBatch = !!batch?.active;
+  $('frame-row').hidden = inBatch || frameCount === null;
+  $('animation-row').hidden = inBatch ? !batch.hasGif : frameCount === null;
+  $('animation').disabled = inBatch;
+  if (inBatch) $('animation').checked = true;
   $('frame').max = frameCount === null ? '' : String(frameCount);
   $('frame-total').textContent = frameCount === null ? '' : t('frameOf', { count: frameCount });
   // A whole-animation restore and a single-frame pick are mutually exclusive.
   const animated = animationEnabled();
   $('frame').disabled = animated;
-  $('animation-scale').disabled = !animated;
+  $('animation-scale').disabled = inBatch ? !batch.hasGif : !animated;
   // Mirror setBusy's rule for the PNG export control, plus the animation case.
-  $('scale').disabled = animated || result?.kind === 'animation' || (busy && operation === 'export');
+  $('scale').disabled = !!batch?.locked || (!inBatch && (animated || result?.kind === 'animation')) || (busy && operation === 'export');
   $('debug').disabled = animated;
   const grid = result?.kind === 'animation' && !stale ? result.meta.grid : null;
   const native = grid && (grid.native_preserved || grid.sx <= 1.001);
@@ -405,6 +423,7 @@ $('color-settings').onsubmit = event => { event.preventDefault(); scheduleColors
 $('color-settings').addEventListener('input', scheduleColors);
 function scheduleColors() {
   colorRevision++; visibility(); clearTimeout(colorTimer);
+  if (batch?.active) { invalidate({ colorsOnly: true }); setStatus('batchSettingsHint'); return; }
   if (!result || stale) return;
   // GIF uses a palette shared by every frame; the static recolor message needs
   // result.base and cannot be applied to an encoded animation.
@@ -502,6 +521,16 @@ function getWorker() {
         if (busy) setStatus(data.key, 'busy', data.total ? { done: data.done, total: data.total } : {});
         return;
       }
+      if (batchJob) {
+        if (data.type === 'error') {
+          if (data.code === 'memory') {
+            worker.terminate(); worker = null;
+            engine = { state: 'idle', key: 'starting', detail: '' };
+          }
+          finishBatchJob(null, new Error(data.message.trim().split('\n').at(-1)));
+        } else finishBatchJob(data);
+        return;
+      }
       setBusy(false);
       if (data.type === 'result') showResult(data);
       if (data.type === 'animation') showAnimation(data);
@@ -545,6 +574,7 @@ function getWorker() {
       const initializing = engine.state === 'loading';
       worker.terminate(); worker = null;
       engine = { state: 'error', key: 'engineFailed', detail: event.message };
+      if (batchJob) { finishBatchJob(null, new Error(event.message)); return; }
       setBusy(false); setStatus(initializing ? 'engineFailed' : 'failed', 'error', { detail: event.message });
     };
   }
@@ -556,8 +586,13 @@ function getWorker() {
   return worker;
 }
 $('settings').onsubmit = async event => {
-  event.preventDefault(); if (!file || busy || !defaults) return;
+  event.preventDefault(); if (!file || isBusy() || !defaults) return;
   if (!$('settings').reportValidity() || !$('color-settings').reportValidity()) return;
+  if (batch.active) {
+    await batch.start({ config: configuration(), debug: $('debug').checked,
+      animationScale: Number($('animation-scale').value) });
+    return;
+  }
   const id = ++generation;
   invalidate(); setBusy(true, 'process'); setStatus('reading', 'busy');
   try {
@@ -577,7 +612,8 @@ $('settings').onsubmit = async event => {
   } catch (error) { if (id !== generation) return; setBusy(false); setStatus('failed', 'error', { detail: error.message }); }
 };
 $('download').onclick = () => {
-  if (!result || stale || busy || colorDirty) return;
+  if (!result || stale || isBusy() || colorDirty) return;
+  if (batch.active) { batch.downloadOne(batch.selected); return; }
   if (result.kind === 'animation') {
     // The GIF is already encoded; hand the blob to the download path.
     const link = document.createElement('a');
@@ -592,35 +628,102 @@ $('download').onclick = () => {
 };
 $('cancel').onclick = () => {
   clearTimeout(colorTimer);
+  const wasBatch = batch.locked;
+  batch.cancel();
   generation++; worker?.terminate(); worker = null;
   engine = { state: 'idle', key: 'starting', detail: '' };
-  setBusy(false); setStatus('cancelled');
+  finishBatchJob(null, new DOMException('Cancelled', 'AbortError'));
+  setBusy(false);
+  setStatus(wasBatch ? 'batchStopped' : 'cancelled', '', { done: batch.completed.length, total: batch.items.length });
 };
-$('original-stage').onclick = () => { if (!busy) $('file-input').click(); };
-$('upload').onclick = () => { if (!busy) $('file-input').click(); };
+$('original-stage').onclick = () => { if (!isBusy()) $('file-input').click(); };
+$('upload').onclick = () => { if (!isBusy()) $('file-input').click(); };
+$('batch-add').onclick = () => { if (!isBusy()) $('file-input').click(); };
 $('original-stage').onkeydown = event => {
-  if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); if (!busy) $('file-input').click(); }
+  if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); if (!isBusy()) $('file-input').click(); }
 };
-$('file-input').onchange = () => { useFile($('file-input').files[0]); $('file-input').value = ''; };
-$('clear-file').onclick = () => {
+$('file-input').onchange = () => { useFiles($('file-input').files); $('file-input').value = ''; };
+function clearFile() {
   file = null; generation++; clearResult(); clearFrame(); if (originalUrl) URL.revokeObjectURL(originalUrl); originalUrl = null; previewUnavailable = false;
   clearPlayback('original');
   $('file-input').value = ''; $('clear-file').hidden = true; $('original-image').hidden = true; $('original-image').removeAttribute('src');
   $('original-placeholder').hidden = false; $('original-size').textContent = '—'; setStatus('selectImage');
   Object.assign(views.original, { factor: null, x: 0, y: 0 }); refreshZoom();
-};
+}
+$('clear-file').onclick = () => { if (isBusy()) return; if (batch.active) batch.remove(batch.selected); else clearFile(); };
 for (const name of ['dragenter', 'dragover']) $('original-stage').addEventListener(name, event => {
-  event.preventDefault(); if (!busy) { $('original-stage').classList.add('dragover'); event.dataTransfer.dropEffect = 'copy'; }
+  event.preventDefault(); if (!isBusy()) { $('original-stage').classList.add('dragover'); event.dataTransfer.dropEffect = 'copy'; }
 });
 $('original-stage').addEventListener('dragleave', event => { if (!$('original-stage').contains(event.relatedTarget)) $('original-stage').classList.remove('dragover'); });
-$('original-stage').addEventListener('drop', event => { event.preventDefault(); $('original-stage').classList.remove('dragover'); if (!busy) useFile(event.dataTransfer.files[0]); });
+$('original-stage').addEventListener('drop', event => { event.preventDefault(); $('original-stage').classList.remove('dragover'); useFiles(event.dataTransfer.files); });
 window.addEventListener('dragover', event => event.preventDefault());
 window.addEventListener('drop', event => event.preventDefault());
 $('sample').onclick = async () => {
   try { const response = await fetch('./assets/demo.png'); if (!response.ok) throw new Error(t('sampleError'));
-    await useFile(new File([await response.blob()], 'lastTour.png', { type: 'image/png' }));
+    useFiles([new File([await response.blob()], 'lastTour.png', { type: 'image/png' })]);
   } catch (error) { setStatus('failed', 'error', { detail: error.message }); }
 };
+// Batch jobs use the same worker protocol as a single image. Only one pending
+// request exists; cancellation, errors and the watchdog all settle its promise.
+function finishBatchJob(data, error = null) {
+  const job = batchJob; batchJob = null;
+  if (!job) return;
+  setBusy(false);
+  if (error) job.reject(error); else job.resolve(data);
+}
+function requestBatchWorker(type, payload, transfers) {
+  const id = ++generation;
+  setBusy(true, type === 'export' ? 'export' : 'process');
+  return new Promise((resolve, reject) => {
+    batchJob = { resolve, reject };
+    try { getWorker().postMessage({ type, id, ...payload }, transfers); }
+    catch (error) { finishBatchJob(null, error); }
+  });
+}
+function useFiles(files) {
+  if (isBusy() || !files.length) return;
+  if (batch.active || files.length > 1) { batch.add(files); return; }
+  const { accepted, rejected } = acceptFiles(files);
+  if (accepted.length) useFile(accepted[0]);
+  else setStatus(rejected[0].reason === 'largeFile' ? 'largeFile' : 'batchInvalid', 'error');
+}
+batch = new BatchQueue({
+  isBusy, status: setStatus, clear: clearFile, scale: () => Number($('scale').value),
+  lock: () => setBusy(true, 'process'), unlock: () => setBusy(false),
+  select(item) {
+    useFile(item.file, true);
+    if (item.state !== 'done') return;
+    if (item.data?.type === 'animation') showAnimation(item.data);
+    else if (item.data) showResult(item.data);
+  },
+  async process(input, settings) {
+    setBusy(true, 'process'); setStatus('reading', 'busy');
+    const id = generation, bytes = await input.arrayBuffer();
+    if (id !== generation) throw new DOMException('Cancelled', 'AbortError');
+    const header = new Uint8Array(bytes, 0, Math.min(6, bytes.byteLength));
+    const gif = [71, 73, 70, 56].every((value, index) => header[index] === value) && [55, 57].includes(header[4]) && header[5] === 97;
+    const request = { name: input.name, config: { ...settings.config, frame: null }, debug: settings.debug };
+    if (gif) request.scale = settings.animationScale;
+    else {
+      const image = $('original-image');
+      request.preview_size = !previewUnavailable && image.complete && image.naturalWidth ? [image.naturalWidth, image.naturalHeight] : null;
+    }
+    return requestBatchWorker(gif ? 'animation' : 'process', { bytes, request }, [bytes]);
+  },
+  async export(native, scale) {
+    const bytes = native.slice(0);
+    const data = await requestBatchWorker('export', { bytes, scale }, [bytes]);
+    return data.output;
+  },
+  async recolor(data, settings) {
+    const bytes = data.base.slice(0), debugZip = data.debugZip?.slice(0);
+    const colored = await requestBatchWorker('recolor', { bytes, debugZip, settings: settings.config },
+      debugZip ? [bytes, debugZip] : [bytes]);
+    return { ...data, native: colored.native, output: colored.native,
+      debugZip: colored.debugZip, colorSeconds: colored.meta.seconds,
+      meta: { ...data.meta, config: settings.config, color_processing: colored.meta.color_processing } };
+  },
+});
 translate(); renderState(); setBusy(false);
 if (location.protocol === 'file:') setStatus('httpRequired', 'error');
 else {
