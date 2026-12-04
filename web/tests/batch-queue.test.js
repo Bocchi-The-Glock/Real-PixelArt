@@ -263,3 +263,147 @@ test('color replacement budget includes other pending caches without counting th
   assert.ok(h.queue.items[1].error.includes('128'));
   assert.equal(h.queue.items[1].data, null);
 });
+
+test('processing the current item leaves every other result and pending item untouched', async () => {
+  const calls = [];
+  const h = harness({ async process(input) { calls.push(input.name); return png(); } });
+  h.queue.add([file('sprite.jpg'), file('sprite.png'), file('waiting.png')]);
+  const first = h.queue.items[0], second = h.queue.items[1], waiting = h.queue.items[2];
+  await h.queue.start({}, { only: first });
+  const saved = first.data;
+  await h.queue.start({}, { only: second });
+  const name = second.name;
+  await h.queue.start({}, { only: second });
+  assert.deepEqual(calls, ['sprite.jpg', 'sprite.png', 'sprite.png']);
+  assert.equal(first.data, saved); assert.equal(first.name, 'sprite.png');
+  assert.equal(second.name, name); assert.equal(name, 'sprite (2).png');
+  assert.equal(waiting.state, 'pending'); assert.equal(waiting.data, null);
+  assert.equal(h.queue.selected, second); assert.equal(h.queue.runningSingle, false);
+  assert.deepEqual(h.events.at(-1), ['status', 'batchCurrentDone', '', { name: 'sprite.png', detail: '' }]);
+});
+
+test('single-item cancellation does not mark unrelated pending entries as cancelled', async () => {
+  const reply = deferred(), h = harness({ process() { return reply.promise; } });
+  h.queue.add([file('left.png'), file('current.png'), file('right.png')]);
+  const run = h.queue.start({}, { only: h.queue.items[1] });
+  assert.equal(h.queue.runningSingle, true);
+  h.queue.cancel(); h.actions.unlock(); reply.reject(new Error('Cancelled'));
+  await run;
+  assert.deepEqual(h.queue.items.map(item => item.state), ['pending', 'cancelled', 'pending']);
+  assert.equal(h.queue.runningSingle, false);
+});
+
+test('single-item settings changes preserve neighbours, then all-processing updates only outdated results', async () => {
+  const calls = [], h = harness({ async process(input, settings) { calls.push([input.name, settings.config.target_size]); return png(); } });
+  const before = { config: { target_size: [4, 3] }, debug: false };
+  const after = { config: { target_size: [3, 2] }, debug: false };
+  h.queue.add([file('a.png'), file('b.png'), file('c.png')]); await h.queue.start(before);
+  const [a, b, c] = h.queue.items, originalA = a.data, originalC = c.data;
+  h.queue.invalidate({ only: b });
+  assert.equal(a.state, 'done'); assert.equal(a.data, originalA);
+  assert.equal(c.state, 'done'); assert.equal(c.data, originalC);
+  await h.queue.start(after, { only: b }); const updatedB = b.data;
+  assert.deepEqual(calls.slice(3).map(item => item[0]), ['b.png']);
+  await h.queue.start(after);
+  assert.deepEqual(calls.slice(4).map(item => item[0]), ['a.png', 'c.png']);
+  assert.equal(b.data, updatedB); assert.deepEqual(a.settings, after); assert.deepEqual(c.settings, after);
+  assert.notEqual(a.settings, after, 'snapshots must not share mutable UI configuration');
+});
+
+test('all-processing reconciles color-only settings with cached pixels including unchanged neighbours', async () => {
+  const processed = [], recolored = [];
+  const h = harness({ async process(input) { processed.push(input.name); return input.name.endsWith('.gif') ? gif() : png(); },
+    async recolor(data, settings) { recolored.push([data.meta.name, settings.config.colors]); return { ...data, native: new Uint8Array([settings.config.colors]).buffer, meta: { ...data.meta } }; } });
+  const first = { config: { sampling: 'center', colors: 16 }, debug: false };
+  const second = { config: { colors: 8, sampling: 'center' }, debug: false }; // Property order is immaterial.
+  h.queue.add([file('one.png'), file('two.png'), file('walk.gif')]); await h.queue.start(first);
+  const [one, two] = h.queue.items, originalTwo = two.data;
+  h.queue.invalidate({ colorsOnly: true, only: one }); await h.queue.start(second, { only: one });
+  assert.equal(two.data, originalTwo); assert.equal(two.state, 'done');
+  await h.queue.start(second);
+  assert.deepEqual(processed, ['one.png', 'two.png', 'walk.gif', 'walk.gif']);
+  assert.deepEqual(recolored, [['one.png', 8], ['two.png', 8]]);
+  assert.equal(two.data.base, originalTwo.base);
+});
+
+test('GIF card download delegates to the frame chooser while ZIP keeps the full animation', async () => {
+  const chosen = [];
+  const h = harness({ async process() { return gif(); }, async downloadAnimation(item) { chosen.push(item); assert.equal(h.queue.packing, false); } });
+  h.queue.add([file('walk.gif')]); await h.queue.start({});
+  const item = h.queue.items[0]; await h.queue.downloadOne(item);
+  assert.deepEqual(chosen, [item]); assert.equal(h.saved.length, 0);
+  await h.queue.downloadAll();
+  assert.deepEqual([...unzipStored(h.saved[0].bytes)['walk.gif']], [3, 4]);
+});
+
+test('a pending recolor is rebuilt if a later change requires a different grid', async () => {
+  const calls = [];
+  const h = harness({
+    async process(input, settings) { calls.push([input.name, settings.config.target_size]); return png(); },
+    async recolor() { assert.fail('a color cache from another grid cannot be reused'); },
+  });
+  const before = { config: { target_size: [4, 3], colors: 16 } };
+  const after = { config: { target_size: [3, 2], colors: 8 } };
+  h.queue.add([file('a.png'), file('b.png')]); await h.queue.start(before);
+  const [a, b] = h.queue.items;
+  h.queue.invalidate({ colorsOnly: true, only: a });
+  h.queue.invalidate({ only: b });
+  await h.queue.start(after);
+  assert.deepEqual(calls, [['a.png', [4, 3]], ['b.png', [4, 3]], ['a.png', [3, 2]], ['b.png', [3, 2]]]);
+  assert.deepEqual(a.settings, after); assert.deepEqual(b.settings, after);
+});
+
+test('thumbnails decode one bitmap at a time, cache bounded previews and release replaced URLs', async () => {
+  const previousBitmap = globalThis.createImageBitmap, previousCanvas = globalThis.OffscreenCanvas;
+  const make = URL.createObjectURL, revoke = URL.revokeObjectURL;
+  const live = new Set(), sizes = []; let active = 0, maximum = 0, closed = 0, decodes = 0;
+  try {
+    URL.createObjectURL = () => { const url = `blob:thumb-${decodes}`; live.add(url); return url; };
+    URL.revokeObjectURL = url => live.delete(url);
+    globalThis.createImageBitmap = async () => {
+      decodes++; maximum = Math.max(maximum, ++active);
+      await tick();
+      return { width: 1024, height: 512, close() { active--; closed++; } };
+    };
+    globalThis.OffscreenCanvas = class {
+      constructor(width, height) { sizes.push([width, height]); }
+      getContext() { return { drawImage() {} }; }
+      async convertToBlob() { return new Blob([new Uint8Array([1])], { type: 'image/png' }); }
+    };
+    const h = harness(); h.queue.add([file('a.png'), file('b.png')]);
+    while (h.queue.thumbnailTask) await h.queue.thumbnailTask;
+    assert.equal(maximum, 1); assert.equal(decodes, 2); assert.equal(closed, 2);
+    assert.deepEqual(sizes, [[128, 64], [128, 64]]); assert.equal(live.size, 2);
+    h.queue.render(); h.queue.render(); assert.equal(decodes, 2, 'rerendering must reuse thumbnails');
+    const secondUrl = h.queue.items[1].thumbnailUrl;
+    await h.queue.start({}, { only: h.queue.items[0] });
+    while (h.queue.thumbnailTask) await h.queue.thumbnailTask;
+    assert.equal(decodes, 3); assert.equal(live.size, 2); assert.ok(live.has(secondUrl));
+    h.queue.remove(h.queue.items[1]); assert.equal(live.size, 1);
+    h.queue.clear(); assert.equal(live.size, 0);
+  } finally {
+    if (previousBitmap === undefined) delete globalThis.createImageBitmap; else globalThis.createImageBitmap = previousBitmap;
+    if (previousCanvas === undefined) delete globalThis.OffscreenCanvas; else globalThis.OffscreenCanvas = previousCanvas;
+    URL.createObjectURL = make; URL.revokeObjectURL = revoke;
+  }
+});
+
+test('clearing the queue during a thumbnail decode drops the late preview and closes the bitmap', async () => {
+  const previousBitmap = globalThis.createImageBitmap, previousCanvas = globalThis.OffscreenCanvas;
+  const reply = deferred(); let closed = false;
+  try {
+    globalThis.createImageBitmap = () => reply.promise;
+    globalThis.OffscreenCanvas = class {
+      getContext() { return { drawImage() {} }; }
+      async convertToBlob() { return new Blob([new Uint8Array([1])]); }
+    };
+    const h = harness(); h.queue.add([file('removed.png')]);
+    const item = h.queue.items[0], task = h.queue.thumbnailTask;
+    h.queue.clear();
+    reply.resolve({ width: 4, height: 3, close() { closed = true; } }); await task;
+    assert.equal(closed, true); assert.equal(item.thumbnailUrl, null); assert.equal(h.queue.thumbnailTask, null);
+  } finally {
+    if (previousBitmap === undefined) delete globalThis.createImageBitmap; else globalThis.createImageBitmap = previousBitmap;
+    if (previousCanvas === undefined) delete globalThis.OffscreenCanvas; else globalThis.OffscreenCanvas = previousCanvas;
+  }
+});

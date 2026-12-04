@@ -35,9 +35,12 @@ function renderTheme() {
 }
 function renderState() {
   $('run').textContent = batch?.active
-    ? t(batch.running ? 'batchGenerating' : batch.completed.length && batch.completed.length < batch.items.length ? 'batchResume' : 'batchGenerate',
+    ? t(batch.running && !batch.runningSingle ? 'batchGenerating' : 'processAll',
       { current: batch.current, total: batch.items.length })
     : t(busy && operation === 'process' ? 'generating' : 'generate');
+  $('run-current').hidden = !batch?.active;
+  $('run-current').textContent = t(batch?.runningSingle ? 'processingCurrent' : 'processCurrent');
+  $('run-current').disabled = isBusy() || !batch?.selected || !defaults;
   $('original-label').textContent = file?.name || t('noFile');
   $('original-placeholder').querySelector('strong').textContent = t(previewUnavailable ? 'previewLater' : 'choose');
   $('scale-value').textContent = `${$('scale').value}×`;
@@ -117,7 +120,9 @@ function setBusy(value, kind = '') {
 }
 function invalidate(options) {
   clearTimeout(colorTimer);
-  batch?.invalidate(options);
+  // Settings are used by the next requested operation. Editing the selected
+  // image must not discard already completed results for other files.
+  if (batch?.active) batch.invalidate({ ...options, only: batch.selected });
   if (!result) return;
   stale = true; $('download-debug').hidden = true; $('diagnostics').hidden = true;
   setBusy(false); setStatus('staleStatus');
@@ -629,8 +634,7 @@ $('settings').onsubmit = async event => {
   event.preventDefault(); if (!file || isBusy() || !defaults) return;
   if (!$('settings').reportValidity() || !$('color-settings').reportValidity()) return;
   if (batch.active) {
-    await batch.start({ config: configuration(), debug: $('debug').checked,
-      animationScale: Number($('animation-scale').value) });
+    await processBatch();
     return;
   }
   const id = ++generation;
@@ -652,6 +656,13 @@ $('settings').onsubmit = async event => {
     getWorker().postMessage({ type: 'process', id, bytes, request: { name: file.name, config: configuration(), debug: $('debug').checked, preview_size } }, [bytes]);
   } catch (error) { if (id !== generation) return; setBusy(false); setStatus('failed', 'error', { detail: error.message }); }
 };
+async function processBatch(only = null) {
+  if (!batch.active || isBusy() || !defaults) return;
+  if (!$('settings').reportValidity() || !$('color-settings').reportValidity()) return;
+  await batch.start({ config: configuration(), debug: $('debug').checked,
+    animationScale: Number($('animation-scale').value) }, { only });
+}
+$('run-current').onclick = () => processBatch(batch.selected);
 $('download').onclick = () => {
   if (!result || stale || isBusy() || colorDirty) return;
   if (result.kind === 'animation') {
@@ -715,7 +726,7 @@ function finishBatchJob(data, error = null) {
 }
 function requestBatchWorker(type, payload, transfers) {
   const id = ++generation;
-  setBusy(true, ['export', 'compose-gif'].includes(type) ? 'export' : 'process');
+  setBusy(true, ['export', 'compose-gif', 'gif-previews', 'select-gif'].includes(type) ? 'export' : 'process');
   return new Promise((resolve, reject) => {
     batchJob = { resolve, reject };
     try { getWorker().postMessage({ type, id, ...payload }, transfers); }
@@ -766,13 +777,48 @@ batch = new BatchQueue({
       debugZip: colored.debugZip, colorSeconds: colored.meta.seconds,
       meta: { ...data.meta, config: settings.config, color_processing: colored.meta.color_processing } };
   },
+  async downloadAnimation(item) {
+    batch.select(item);
+    await downloadAnimationFrames();
+  },
 });
 gifDialog = new GifDialog();
+async function downloadAnimationFrames() {
+  if (isBusy() || result?.kind !== 'animation' || stale || colorDirty) return;
+  const source = result;
+  try {
+    setStatus('preparingGifFrames', 'busy', { done: 0, total: source.meta.frames });
+    const bytes = source.gif.slice(0);
+    const preview = await requestBatchWorker('gif-previews', { bytes }, [bytes]);
+    if (result !== source || stale) return;
+    const revision = generation;
+    const items = preview.items.map(item => ({ ...item,
+      name: t('gifFrameNumber', { number: item.index + 1 }) }));
+    setStatus('animationDone');
+    const chosen = await gifDialog.choose(items, { sourceAnimation: true });
+    if (!chosen || revision !== generation || result !== source || isBusy() || stale) return;
+    const indices = chosen.items.map(item => item.index);
+    let url = source.gifUrl;
+    // Keeping every frame in order and retaining timing can reuse the original
+    // GIF byte for byte. Selecting or rearranging frames never reruns recovery.
+    if (chosen.duration !== null || indices.length !== source.meta.frames || indices.some((index, at) => index !== at)) {
+      setStatus('composingGif', 'busy');
+      const original = source.gif.slice(0);
+      const selected = await requestBatchWorker('select-gif', { bytes: original, indices, duration: chosen.duration }, [original]);
+      if (downloadUrl) URL.revokeObjectURL(downloadUrl);
+      downloadUrl = URL.createObjectURL(new Blob([selected.gif], { type: 'image/gif' }));
+      url = downloadUrl;
+    }
+    const link = document.createElement('a'); link.href = url; link.download = source.meta.name;
+    document.body.append(link); link.click(); link.remove(); setStatus('gifExported');
+  } catch (error) {
+    if (error.name !== 'AbortError') setStatus('failed', 'error', { detail: error.message });
+  }
+}
 $('download-gif').onclick = async () => {
   if (isBusy() || !result || stale || colorDirty) return;
   if (result.kind === 'animation') {
-    const link = document.createElement('a'); link.href = result.gifUrl; link.download = result.meta.name;
-    document.body.append(link); link.click(); link.remove(); setStatus('gifExported');
+    await downloadAnimationFrames();
     return;
   }
   // GIF composition consumes the final restored PNGs, never the uploaded

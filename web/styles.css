@@ -76,6 +76,7 @@ main > .diagnostics { grid-column: 2; min-width: 0; }
 .panel-actions { display: flex; justify-content: center; gap: 10px; flex-wrap: wrap; padding: 14px 16px; margin-top: auto; }
 .run-button, .upload-button, .download-button, .secondary-download, .cancel-button { display: inline-flex; align-items: center; justify-content: center; min-height: 36px; border-radius: 6px; padding: 0 20px; border: 1px solid var(--line); font-size: 13px; white-space: nowrap; }
 .run-button { min-width: 108px; background: var(--button); border-color: var(--button); color: white; }
+.run-button.current-button { background: var(--surface); border-color: var(--accent); color: var(--accent); }
 .upload-button { min-width: 108px; background: var(--soft); color: var(--accent); }
 .cancel-button { background: var(--surface); color: var(--error); }
 .download-button { background: var(--soft); color: var(--accent); cursor: pointer; }
@@ -97,12 +98,15 @@ main > .diagnostics { grid-column: 2; min-width: 0; }
 #batch-progress::-webkit-progress-bar { background: var(--line); }
 #batch-progress::-webkit-progress-value { background: var(--accent); }
 #batch-progress::-moz-progress-bar { background: var(--accent); }
-.batch-list { display: grid; gap: 6px; max-height: 300px; overflow-y: auto; overscroll-behavior: contain; list-style: none; padding: 0; margin: 0; }
-.batch-item { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 5px 8px; border: 1px solid var(--line); border-radius: 6px; }
+.batch-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 10px; max-height: 360px; overflow-y: auto; overscroll-behavior: contain; list-style: none; padding: 3px; margin: 0; }
+.batch-item { display: flex; flex-direction: column; min-width: 0; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; background: var(--surface); }
 .batch-item[aria-current="true"], .batch-item:has(.batch-select[aria-current="true"]) { border-color: var(--accent); background: var(--soft); }
-.batch-select { display: flex; flex: 1; flex-wrap: wrap; align-items: center; gap: 4px 12px; min-width: 0; padding: 6px 0; border: 0; background: transparent; text-align: left; color: var(--text); font-size: 12px; }
-.batch-select strong, .batch-name { flex: 1 1 100%; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
-.batch-select span, .batch-select small { min-width: 0; overflow-wrap: anywhere; color: var(--muted); font-size: 11px; }
+.batch-select { display: flex; flex: 1; flex-direction: column; gap: 0; min-width: 0; width: 100%; padding: 0; border: 0; background: transparent; text-align: left; color: var(--text); font-size: 12px; }
+.batch-thumbnail-frame { display: flex; align-items: center; justify-content: center; width: 100%; height: 112px; padding: 10px; background-color: var(--checker-a); background-image: conic-gradient(var(--checker-b) 25%, transparent 0 50%, var(--checker-b) 0 75%, transparent 0); background-size: 16px 16px; }
+.batch-thumbnail { display: block; width: 100%; height: 100%; object-fit: contain; image-rendering: pixelated; }
+.batch-name { display: block; min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; padding: 8px 8px 3px; }
+.batch-status { display: block; min-width: 0; padding: 0 8px 8px; overflow-wrap: anywhere; color: var(--muted); font-size: 11px; line-height: 1.5; }
+.batch-item-actions { display: flex; justify-content: space-between; align-items: center; gap: 6px; padding: 6px 8px; border-top: 1px solid var(--line); }
 .batch-item[data-state="done"] .batch-status { color: var(--accent); }
 .batch-item[data-state="error"] .batch-status, .batch-item[data-state="failed"] .batch-status { color: var(--error); }
 .batch-item[data-state="running"] .batch-status { color: var(--accent); }
@@ -202,6 +206,9 @@ input[type="range"] { flex: 1; min-width: 0; margin: 0; accent-color: var(--acce
 .gif-frame-order > div { display: flex; gap: 4px; }
 .gif-frame-order button { width: 28px; height: 28px; padding: 0; border: 1px solid var(--line); border-radius: 5px; background: var(--surface); }
 .gif-duration-setting { flex-wrap: wrap; margin-top: 18px; font-size: 13px; }
+.gif-keep-timing { margin-top: 12px; }
+.gif-keep-timing:not([hidden]) + .gif-duration-setting { margin-top: 2px; }
+.gif-duration-setting input:disabled { opacity: .5; }
 .gif-duration-setting input { width: 100px; min-width: 0; padding: 6px 8px; border: 1px solid var(--line); border-radius: 5px; color: var(--text); background: var(--surface); }
 .gif-duration-setting > span { color: var(--muted); }
 .gif-dialog-actions { justify-content: flex-end; flex-wrap: wrap; margin-top: 18px; }
@@ -252,7 +259,7 @@ input[type="range"] { flex: 1; min-width: 0; margin: 0; accent-color: var(--acce
   .batch-panel { padding: 12px; }
   .batch-actions { gap: 6px; }
   .batch-actions button, .batch-item-download, .batch-item-remove { padding-inline: 8px; font-size: 11px; }
-  .batch-item { gap: 6px; padding-inline: 6px; }
+  .batch-list { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
   .gif-dialog { width: calc(100vw - 20px); max-height: calc(100dvh - 20px); padding: 14px; }
   .gif-frame-list { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
   .gif-dialog-actions .run-button { width: auto; padding: 8px 12px; white-space: normal; }

@@ -46,7 +46,7 @@
           <div class="panel-footer"><span id="original-label">未选择图片</span><div><button id="sample" type="button" class="text-button" data-i18n="sample">示例</button><button id="clear-file" type="button" class="text-button" data-i18n="remove" hidden>移除</button></div></div>
           <div class="status-strip" role="status" aria-live="polite"><span class="status-icon" id="status-icon" aria-hidden="true">○</span><span id="status">请选择图片。</span></div>
           <p class="upload-hint" data-i18n="uploadHint">支持普通图片、GIF，可一次选择多张</p>
-          <div class="panel-actions"><button class="upload-button" id="upload" type="button" data-i18n="upload">上传图片</button><button class="run-button" id="run" type="submit" form="settings" disabled>生成</button><button class="cancel-button" id="cancel" type="button" data-i18n="cancel" hidden>取消</button></div>
+          <div class="panel-actions"><button class="upload-button" id="upload" type="button" data-i18n="upload">上传图片</button><button class="run-button current-button" id="run-current" type="button" data-i18n="processCurrent" disabled hidden>处理本张</button><button class="run-button" id="run" type="submit" form="settings" disabled>生成</button><button class="cancel-button" id="cancel" type="button" data-i18n="cancel" hidden>取消</button></div>
         </article>
         <article class="preview-panel result-panel">
           <div class="panel-heading"><h2 data-i18n="restored">恢复结果</h2><span id="result-size">—</span></div>
@@ -138,9 +138,10 @@
       <p id="gif-dialog-help" class="field-hint" data-i18n="gifSelectHelp">选择已生成的图片，按下方顺序播放。可用箭头调整顺序。</p>
       <div class="gif-selection-toolbar"><span id="gif-selection-count" role="status" aria-live="polite"></span><div><button id="gif-select-all" class="text-button" type="button" data-i18n="selectAll">全选</button><button id="gif-select-none" class="text-button" type="button" data-i18n="selectNone">全不选</button></div></div>
       <div id="gif-frame-list" class="gif-frame-list"></div>
+      <label id="gif-keep-timing-row" class="check gif-keep-timing" hidden><input id="gif-keep-timing" type="checkbox" checked><span data-i18n="gifKeepTiming">保留各帧原时长</span></label>
       <div class="gif-duration-setting"><label for="gif-duration" data-i18n="gifDuration">每帧时长</label><input id="gif-duration" type="number" min="10" max="60000" step="10" value="100" required><span data-i18n="milliseconds">毫秒</span></div>
-      <p class="field-hint" data-i18n="gifCanvasHelp">不同尺寸的图片居中补透明边，不拉伸；按当前导出倍数放大。</p>
-      <p class="field-hint" data-i18n="gifColorHelp">GIF 最多保留 255 种颜色，只支持全透明或不透明，并循环播放。</p>
+      <p id="gif-canvas-help" class="field-hint" data-i18n="gifCanvasHelp">不同尺寸的图片居中补透明边，不拉伸；按当前导出倍数放大。</p>
+      <p id="gif-color-help" class="field-hint" data-i18n="gifColorHelp">GIF 最多保留 255 种颜色，只支持全透明或不透明，并循环播放。</p>
       <div class="gif-dialog-actions"><button id="gif-dialog-cancel" type="button" class="cancel-button" data-i18n="cancel">取消</button><button id="gif-dialog-confirm" type="submit" class="run-button" data-i18n="gifCreateDownload">生成并下载 GIF</button></div>
     </form>
   </dialog>

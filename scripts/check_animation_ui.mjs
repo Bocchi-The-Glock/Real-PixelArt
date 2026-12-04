@@ -50,10 +50,15 @@ try {
       constructor(...args) {
         super(...args);
         this.addEventListener('message', ({ data }) => {
-          if (data.type !== 'progress') animationReplies.push({ type: data.type, meta: data.meta, code: data.code, message: data.message });
+          if (data.type !== 'progress') animationReplies.push({ type: data.type, meta: data.meta, code: data.code, message: data.message,
+            gif: data.type === 'animation' ? Array.from(new Uint8Array(data.gif)) : undefined });
         });
       }
-      postMessage(data, ...args) { animationSent.push({ type: data.type, name: data.request?.name, frame: data.frame }); return super.postMessage(data, ...args); }
+      postMessage(data, ...args) {
+        animationSent.push({ type: data.type, name: data.request?.name, frame: data.frame,
+          indices: data.indices, duration: data.duration });
+        return super.postMessage(data, ...args);
+      }
     };
     window.liveURLs = new Set();
     const make = URL.createObjectURL, revoke = URL.revokeObjectURL;
@@ -92,6 +97,19 @@ try {
       return frames;
     }, Array.from(bytes));
   }
+  async function openAnimationPicker(selector = '#download-gif') {
+    await page.click(selector);
+    await page.locator('#gif-dialog').waitFor({ state: 'visible' });
+    await page.waitForFunction(() => [...document.querySelectorAll('.gif-frame-thumbnail')]
+      .every(image => image.complete && image.naturalWidth > 0));
+    assert.equal(await page.locator('.gif-frame-card').count(), 3);
+    assert.equal(await page.locator('#gif-keep-timing-row').isVisible(), true);
+    assert.equal(await page.locator('#gif-keep-timing').isChecked(), true);
+    assert.equal(await page.locator('#gif-duration').isDisabled(), true);
+    assert.deepEqual(await page.locator('.gif-frame-name').allTextContents(), ['Frame 1', 'Frame 2', 'Frame 3']);
+    assert.ok(await page.locator('.gif-frame-thumbnail').evaluateAll(images => images.every(image =>
+      image.naturalWidth <= 128 && image.naturalHeight <= 128)));
+  }
   const webp = Buffer.from(animatedWebpBase64, 'base64'), gif = Buffer.from(animatedGifBase64, 'base64');
   await page.setInputFiles('#file-input', { name: 'bocchi.gif', mimeType: 'image/gif', buffer: webp });
   await page.waitForFunction(() => document.getElementById('frame-total').textContent === '3 frames');
@@ -99,9 +117,21 @@ try {
   assert.equal(await page.locator('#animation').isChecked(), true);
   await fixedSize(); await generate();
   assert.equal(await page.locator('#download').innerText(), 'Download PNG');
-  const restored = await downloadFrom('#download-gif', 'webp-restored.gif');
+  const originalGif = new Uint8Array(await page.evaluate(() => animationReplies.findLast(reply => reply.type === 'animation').gif));
+  await openAnimationPicker();
+  assert.match(await page.locator('.gif-frame-size').first().innerText(), /4 × 3.*0 ms/);
+  await page.click('#gif-select-none');
+  assert.equal(await page.locator('#gif-dialog-confirm').isDisabled(), true);
+  await page.click('#gif-select-all');
+  await page.screenshot({ path: resolve(output, 'desktop-gif-frames.png'), fullPage: true });
+  await page.setViewportSize({ width: 390, height: 844 });
+  assert.ok(await page.locator('#gif-dialog').evaluate(dialog => dialog.scrollWidth <= dialog.clientWidth + 1));
+  await page.screenshot({ path: resolve(output, 'mobile-gif-frames.png'), fullPage: true });
+  await page.setViewportSize({ width: 1440, height: 1100 });
+  const restored = await downloadFrom('#gif-dialog-confirm', 'webp-restored.gif');
   assert.equal(await page.locator('#gif-dialog').isVisible(), false);
   assert.equal(restored.name, 'bocchi.gif');
+  assert.deepEqual(restored.bytes, originalGif, 'All frames with original timing reuse the original GIF byte for byte');
   const metadata = readGifMetadata(restored.bytes);
   assert.deepEqual([metadata.width, metadata.height, metadata.frameCount], [4, 3, 3]);
   assert.deepEqual(metadata.durations, [0, 20, 80]); assert.equal(metadata.loop, 1);
@@ -114,6 +144,40 @@ try {
   assert.deepEqual(Array.from(framePng.data), decodedAnimation[1]);
   assert.deepEqual(await page.evaluate(start => animationSent.slice(start).map(item => item.type), beforeFrame), ['export-frame']);
   checks.push('WebP named bocchi.gif: upload-time frame controls, animated restore, preserved timing/loop and PNG frame export without regeneration');
+
+  const beforeSelection = await page.evaluate(() => animationSent.length);
+  await openAnimationPicker();
+  await page.locator('.gif-frame-choice input').nth(1).uncheck();
+  await page.locator('.gif-frame-card').nth(2).locator('[data-move="earlier"]').click();
+  const subset = await downloadFrom('#gif-dialog-confirm', 'selected-reordered.gif');
+  const subsetMeta = readGifMetadata(subset.bytes);
+  assert.deepEqual(subsetMeta.durations, [80, 0]); assert.equal(subsetMeta.loop, 1);
+  assert.deepEqual(await gifFrames(subset.bytes), [decodedAnimation[2], decodedAnimation[0]]);
+  assert.deepEqual(await page.evaluate(start => animationSent.slice(start).map(item => item.type), beforeSelection), ['gif-previews', 'select-gif']);
+  assert.deepEqual(await page.evaluate(() => animationSent.findLast(item => item.type === 'select-gif').indices), [2, 0]);
+  await openAnimationPicker();
+  await page.uncheck('#gif-keep-timing');
+  assert.equal(await page.locator('#gif-duration').isDisabled(), false);
+  await page.fill('#gif-duration', '150');
+  const uniform = await downloadFrom('#gif-dialog-confirm', 'uniform-timing.gif');
+  assert.deepEqual(readGifMetadata(uniform.bytes).durations, [150, 150, 150]);
+  assert.equal(readGifMetadata(uniform.bytes).loop, 1);
+  assert.deepEqual(await gifFrames(uniform.bytes), decodedAnimation);
+  const urlsBeforeCancel = await page.evaluate(() => liveURLs.size);
+  let cancelledDownloads = 0;
+  const countCancelled = () => cancelledDownloads++;
+  page.on('download', countCancelled);
+  const beforeCancel = await page.evaluate(() => animationSent.length);
+  await openAnimationPicker(); await page.click('#gif-select-none');
+  await page.keyboard.press('Escape');
+  await page.waitForFunction(expected => liveURLs.size === expected, urlsBeforeCancel);
+  assert.equal(await page.locator('#status').innerText(), 'Animation ready');
+  assert.equal(await page.locator('#download-gif').isEnabled(), true);
+  assert.equal(cancelledDownloads, 0); page.off('download', countCancelled);
+  assert.deepEqual(await page.evaluate(start => animationSent.slice(start).map(item => item.type), beforeCancel), ['gif-previews']);
+  await openAnimationPicker();
+  assert.deepEqual((await downloadFrom('#gif-dialog-confirm', 'source-unchanged.gif')).bytes, originalGif);
+  checks.push('GIF frame picker: original bytes preserved, selected/reordered frame pixels and durations match, uniform timing, cancellation and URL cleanup');
 
   await page.setInputFiles('#file-input', { name: 'actual.gif', mimeType: 'image/gif', buffer: gif });
   await page.waitForFunction(() => document.getElementById('frame-total').textContent === '3 frames');
@@ -142,14 +206,25 @@ try {
   await page.waitForFunction(() => !document.getElementById('run').disabled && document.querySelectorAll('.batch-item[data-state="done"]').length === 4);
   await page.locator('.batch-select').nth(2).click();
   await page.waitForFunction(() => document.getElementById('frame-total').textContent === '3 frames');
-  const batchGif = await downloadFrom('#download-gif', 'batch-gif.gif');
+  await openAnimationPicker();
+  const batchGif = await downloadFrom('#gif-dialog-confirm', 'batch-gif.gif');
   assert.equal(readGifMetadata(batchGif.bytes).frameCount, 3);
   assert.equal(await page.locator('#gif-dialog').isVisible(), false);
+  await page.locator('.batch-select').first().click();
+  await openAnimationPicker('.batch-item:nth-child(4) .batch-item-download');
+  assert.equal(await page.locator('#original-label').innerText(), 'walk.webp');
+  const cardGif = await downloadFrom('#gif-dialog-confirm', 'batch-card-webp.gif');
+  assert.deepEqual(readGifMetadata(cardGif.bytes).durations, [0, 20, 80]);
+  assert.equal(readGifMetadata(cardGif.bytes).loop, 1);
+  assert.equal(cardGif.name, 'walk (2).gif');
   await page.locator('.batch-select').first().click();
   const nativeBefore = await downloadFrom('#download', 'red-before.png');
   const beforeModalUrls = await page.evaluate(() => liveURLs.size);
   await page.click('#download-gif');
+  await page.locator('#gif-dialog').waitFor({ state: 'visible' });
   assert.equal(await page.locator('.gif-frame-card').count(), 2, 'Only completed static results belong in the assembly picker');
+  assert.equal(await page.locator('#gif-keep-timing-row').isVisible(), false);
+  await page.waitForFunction(() => [...document.querySelectorAll('.gif-frame-thumbnail')].every(image => image.complete && image.naturalWidth > 0));
   assert.equal(await page.locator('.gif-frame-thumbnail').evaluateAll(images => images.every(image => image.naturalWidth === 4)), true);
   await page.keyboard.press('Escape');
   assert.equal(await page.evaluate(() => liveURLs.size), beforeModalUrls);
@@ -174,7 +249,7 @@ try {
   const nativeAfter = await downloadFrom('#download', 'red-after.png');
   assert.deepEqual((await decodePng(nativeBefore.bytes)).data, (await decodePng(nativeAfter.bytes)).data);
   await page.click('#batch-clear');
-  assert.equal(await page.evaluate(() => liveURLs.size), 0);
+  await page.waitForFunction(() => liveURLs.size === 0);
   assert.deepEqual(errors, []);
   checks.push('Mixed static/GIF/WebP batch, thumbnail selection and order, exact composed frame colors/timing, unchanged PNG cache, modal cancellation and URL cleanup');
   console.log(JSON.stringify({ pass: true, checks, screenshots: output }, null, 2));

@@ -11,6 +11,12 @@ serially. PNG color-only changes call `recolor` with cached native pixels. Keep
 queue locks and cancellation separate from the single-image busy state, and
 retain download URLs until the desktop adapter has had time to read them.
 
+Each batch result stores its generation settings: editing one selection must not
+invalidate its neighbours. A single-item run and an all-item run share the same
+processing loop. Thumbnail decoding is sequential and retains only 128-pixel
+previews. `core/gif-selection.js` previews and exports frames from one restored
+GIF, preserving source pixels, timing and loop count without rerunning recovery.
+
 `node --test web/tests/batch*.test.js` checks the queue and archives. The optional
 real-browser check is `node scripts/check_batch_ui.mjs`; install Playwright as a
 development tool or set `PLAYWRIGHT_MODULE` to its `index.mjs` path. It uses Chrome

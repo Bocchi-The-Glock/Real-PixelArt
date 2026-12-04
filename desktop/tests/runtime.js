@@ -120,6 +120,9 @@ window.addEventListener('DOMContentLoaded', async () => {
     document.querySelector('#run').click();
     await waitFor(() => !document.querySelector('#download').disabled);
     document.querySelector('#download-gif').click();
+    await waitFor(() => document.querySelector('#gif-dialog').open);
+    assert(document.querySelectorAll('#gif-frame-list .gif-frame-card').length === 3, 'GIF download must show only this animation\'s frames');
+    document.querySelector('#gif-dialog-confirm').click();
     await waitFor(() => downloads.includes('animation.gif') && !links.at(-1).dataset.saving);
     assert(errors.length === 0, errors.join('\n'));
     await progress('exports complete');

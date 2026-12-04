@@ -6,6 +6,7 @@ import { configuration, validateScale } from './core/config.js';
 import { anchorSampleIndices, indexFrames, pixelizeSequence } from './core/sequence.js';
 import { encodeGif } from './core/gif-encode.js';
 import { composeGif } from './core/gif-compose.js';
+import { previewGifFrames, selectGifFrames } from './core/gif-selection.js';
 import { drawDiagnostics, diagnosticFiles, diagnosticZip, recolorDiagnostics, runtime } from './core/diagnostics.js';
 
 let bootPromise, busy = false;
@@ -48,6 +49,20 @@ self.onmessage = async ({data}) => {
       });
       const gif=buffer(composed.gif);
       self.postMessage({type:'composed-gif',id:data.id,gif,meta:composed.meta},[gif]); return;
+    }
+    if(data.type==='gif-previews') {
+      const previews=await previewGifFrames(data.bytes,(done,total)=>{
+        self.postMessage({type:'progress',key:'preparingGifFrames',id:data.id,done,total});
+      });
+      const items=previews.items.map(item=>({...item,bytes:buffer(item.bytes)}));
+      self.postMessage({type:'gif-previews',id:data.id,items,meta:previews.meta},items.map(item=>item.bytes)); return;
+    }
+    if(data.type==='select-gif') {
+      const selected=await selectGifFrames(data.bytes,{indices:data.indices,duration:data.duration??null},(done,total)=>{
+        self.postMessage({type:'progress',key:'frames',id:data.id,done,total});
+      });
+      const gif=buffer(selected.gif);
+      self.postMessage({type:'selected-gif',id:data.id,gif,meta:selected.meta},[gif]); return;
     }
     if(data.type==='recolor') {
       progress('coloring',data.id);
